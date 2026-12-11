@@ -22,6 +22,7 @@ class ConversationState(TypedDict):
 
     # Follow-up questions and answers
     counter_questions: list[str]
+    counter_question_ids: list[int]
     counter_answers: list[dict[str, str]]
     current_question: str
 
@@ -58,6 +59,7 @@ def create_initial_state(
         "identified_category": None,
         "category_locked": False,
         "counter_questions": [],
+        "counter_question_ids": [],
         "counter_answers": [],
         "current_question": "",
         "workflow_stage": "identify",

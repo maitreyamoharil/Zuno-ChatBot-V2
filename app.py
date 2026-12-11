@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -25,7 +26,7 @@ app = FastAPI(
         "A persistent, turn-based LangGraph API. POST /api/chat gathers insight; "
         "POST /api/summarize creates and saves the final summary once."
     ),
-    version="3.0.0",
+    version="3.1.0",
 )
 
 app.add_middleware(
@@ -74,11 +75,15 @@ async def startup_event():
 
 
 def make_api_response(state: dict) -> dict:
-    """Expose workflow progress without exposing prompts or profile details."""
+    """Expose workflow progress and enough profile metadata to debug data flow."""
+    questions = state.get("counter_questions", [])
+    answers = state.get("counter_answers", [])
     return {
         "user_id": state["user_id"],
         "session_id": state["session_id"],
         "user_name": state.get("user_name", ""),
+        "profile_received": bool(state.get("user_name") or state.get("user_details")),
+        "user_details_keys": list((state.get("user_details") or {}).keys()),
         "current_node": state.get("current_node"),
         "node_status": state.get("node_status"),
         "executed_nodes": state.get("executed_nodes", []),
@@ -87,9 +92,44 @@ def make_api_response(state: dict) -> dict:
         "category": state.get("identified_category"),
         "category_locked": state.get("category_locked", False),
         "open_button": state.get("open_button", False),
+        "question_progress": {
+            "answered": len(answers),
+            "total": len(questions),
+            "remaining": max(0, len(questions) - len(answers)),
+        },
         "summary": state.get("summary") or None,
         "summary_saved": state.get("summary_saved", False),
     }
+
+
+def add_name_to_first_personal_reply(state: dict, response: str) -> str:
+    """Use the name once if it arrived after the session's initial greeting."""
+    full_name = str(state.get("user_name") or "").strip()
+    if not full_name or not response.strip():
+        return response
+
+    first_name = re.sub(r"[^\w'-]", "", full_name.split()[0], flags=re.UNICODE)
+    if not first_name:
+        return response
+
+    previous_assistant_messages = [
+        item.get("content", "")
+        for item in state.get("chat_history", [])
+        if item.get("role") == "assistant"
+    ]
+    text_to_check = "\n".join(previous_assistant_messages + [response])
+    name_pattern = rf"(?<![\w]){re.escape(first_name)}(?![\w])"
+
+    # If the opening greeting or model response already used the name, don't repeat it.
+    if re.search(name_pattern, text_to_check, flags=re.IGNORECASE):
+        return response
+
+    response = response.strip()
+    # Keep first-person openings grammatically correct: "Aarav, I'm glad..."
+    first_person_openings = ("I ", "I'm", "I've", "I'll", "I'd")
+    if not response.startswith(first_person_openings) and response[0].isupper():
+        response = response[0].lower() + response[1:]
+    return f"{first_name}, {response}"
 
 
 async def get_session_lock(session_id: str) -> asyncio.Lock:
@@ -154,8 +194,9 @@ async def create_session(request: SessionCreateRequest):
         user_details=request.user_details,
     )
 
+    first_name = user_name.split()[0] if user_name else ""
     greeting = (
-        f"Hi {user_name}, I'm ZUNO. " if user_name else "Hi, I'm ZUNO. "
+        f"Hi {first_name}, I'm ZUNO. " if first_name else "Hi, I'm ZUNO. "
     ) + "Think of this as a space to talk something through. What's been on your mind lately?"
 
     state["chat_history"].append({"role": "assistant", "content": greeting})
@@ -228,6 +269,10 @@ async def chat(request: ChatRequest):
 
         assistant_message = result.get("response", "")
         if assistant_message:
+            # If the name was supplied on /api/chat instead of /api/sessions,
+            # make sure the first suitable assistant reply still feels personal.
+            assistant_message = add_name_to_first_personal_reply(result, assistant_message)
+            result["response"] = assistant_message
             result.setdefault("chat_history", []).append(
                 {"role": "assistant", "content": assistant_message}
             )

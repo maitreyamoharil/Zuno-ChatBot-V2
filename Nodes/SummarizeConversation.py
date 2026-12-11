@@ -70,6 +70,7 @@ facts. Do not give a final verdict or decide for the user.
         "category": state.get("identified_category"),
         "initial_query": state.get("initial_query"),
         "counter_questions": state.get("counter_questions", []),
+        "counter_question_ids": state.get("counter_question_ids", []),
         "counter_answers": state.get("counter_answers", []),
         "chat_history": completed_history,
         "summary": summary,

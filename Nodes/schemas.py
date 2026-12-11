@@ -39,6 +39,18 @@ class CategoryConfirmation(BaseModel):
     )
 
 
+class CareerQuestionSelection(BaseModel):
+    opening_message: str = Field(
+        description="One short, warm transition into the selected career questions."
+    )
+    question_ids: list[int] = Field(
+        description=(
+            "Select 5 to 10 unique question IDs from the supplied 25-question bank. "
+            "Order them from most useful to least useful. Never invent IDs."
+        )
+    )
+
+
 class InsightQuestionSet(BaseModel):
     opening_message: str = Field(
         description="One short, natural transition into the discovery questions."
