@@ -13,6 +13,8 @@ load_dotenv(BASE_DIR / ".env")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip()
 GEMINI_THINKING_LEVEL = os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower()
+CAREER_GATEWAY_URL = os.getenv("CAREER_GATEWAY_URL", "").strip().rstrip("/")
+CAREER_GATEWAY_API_KEY = os.getenv("CAREER_GATEWAY_API_KEY", "").strip()
 
 if GEMINI_THINKING_LEVEL not in {"low", "medium", "high"}:
     raise ValueError("GEMINI_THINKING_LEVEL must be low, medium, or high.")

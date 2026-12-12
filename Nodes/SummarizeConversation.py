@@ -1,10 +1,7 @@
-"""Node 3: create and persist the consultation summary."""
-
-from datetime import datetime, timezone
+"""Node 3: create the consultation summary."""
 
 from Nodes.common import ask_gemini, format_history, node_result, start_node
 from Nodes.schemas import ConversationSummary
-from Services.storage import save_consultation
 from SystemPrompt import SUMMARIZE_CONVERSATION_NODE_PROMPT
 
 
@@ -56,28 +53,8 @@ facts. Do not give a final verdict or decide for the user.
 
     summary = result.model_dump()
     response = format_summary(summary)
-    completed_at = datetime.now(timezone.utc).isoformat()
     completed_history = list(state.get("chat_history", []))
     completed_history.append({"role": "assistant", "content": response})
-
-    record = {
-        "user_id": state["user_id"],
-        "session_id": state["session_id"],
-        "user_name": state.get("user_name", ""),
-        "user_details": state.get("user_details", {}),
-        "created_at": state["created_at"],
-        "completed_at": completed_at,
-        "category": state.get("identified_category"),
-        "initial_query": state.get("initial_query"),
-        "counter_questions": state.get("counter_questions", []),
-        "counter_question_ids": state.get("counter_question_ids", []),
-        "counter_answers": state.get("counter_answers", []),
-        "chat_history": completed_history,
-        "summary": summary,
-    }
-
-    # This write is idempotent by session_id. A retry won't create duplicate records.
-    save_consultation(record)
 
     return node_result(
         state,

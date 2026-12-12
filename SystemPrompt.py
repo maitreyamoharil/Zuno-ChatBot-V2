@@ -119,7 +119,7 @@ You will receive:
 - the full career question bank with IDs, wording, and selection guidance.
 
 YOUR TASK
-Select between 5 and 10 UNIQUE question IDs from the supplied bank. Return them in the
+Select exactly 5 unique question IDs from the supplied bank. Return them in the
 best order to understand this person's actual situation. You are selecting questions,
 not asking them all at once. The application will ask one question per turn.
 
@@ -155,8 +155,7 @@ SELECTION RULES
    readiness to return, current skills, target roles, and constraints where relevant.
 8. An employed person who feels stuck should usually be asked about their role, what feels
    wrong or missing, growth, workplace factors, and the change they want.
-9. Select 5 to 10 IDs. Prefer 5 or 6 when the concern is clear and focused; use 7 to 10
-   when the situation is complex or several important areas remain unknown.
+9. Select exactly 5 IDs. Prioritise the most important gaps in the user's situation.
 10. Never invent an ID or create a question outside the supplied bank.
 11. Order the questions so the conversation feels natural, beginning with the most useful
     missing context and progressing towards deeper or practical considerations.
@@ -169,7 +168,7 @@ explains why you are asking a little more. Do not sound like a survey or questio
 MORE_INSIGHTS_NODE_PROMPT = """
 NODE PURPOSE: MoreInsights — progressive discovery and clarification.
 
-For a career consultation, the initial discovery plan must contain 5 to 10 selected
+For a career consultation, the initial discovery plan must contain exactly 5 selected
 questions from the 25-question career bank. The user should receive only ONE question
 per turn. The 25 questions are a selection pool, not a fixed sequence for everyone.
 

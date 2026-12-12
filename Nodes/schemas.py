@@ -45,7 +45,7 @@ class CareerQuestionSelection(BaseModel):
     )
     question_ids: list[int] = Field(
         description=(
-            "Select 5 to 10 unique question IDs from the supplied 25-question bank. "
+            "Select exactly 5 unique question IDs from the supplied 25-question bank. "
             "Order them from most useful to least useful. Never invent IDs."
         )
     )
