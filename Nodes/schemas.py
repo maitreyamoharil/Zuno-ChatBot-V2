@@ -1,4 +1,4 @@
-"""Structured response schemas used by Gemini."""
+"""Structured response schemas for the chatbot's LLM calls."""
 
 from typing import Literal
 

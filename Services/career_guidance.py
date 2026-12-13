@@ -4,7 +4,7 @@ import json
 
 from pydantic import BaseModel, Field
 
-from Nodes.common import ask_gemini, format_history
+from Nodes.common import ask_llm, format_history
 from Services.career_gateway import run_direction
 
 
@@ -27,7 +27,7 @@ async def generate_guidance(state: dict) -> dict:
         f"Career engine result:\n{json.dumps(result, ensure_ascii=False)}\n\n"
         f"Recent conversation:\n{format_history(state['chat_history'], limit=35)}"
     )
-    sections = await ask_gemini(
+    sections = await ask_llm(
         GuidanceSections,
         "Write four concise Markdown sections of career guidance using the conversation and career engine result. "
         "Use overall_guidance to connect the result to the user's goals, career_outlook to describe possible roles "
@@ -47,7 +47,7 @@ async def answer_follow_up(state: dict) -> str:
         f"Recent conversation:\n{format_history(state['chat_history'], limit=35)}\n\n"
         f"Latest user question:\n{state['latest_user_message']}"
     )
-    result = await ask_gemini(
+    result = await ask_llm(
         FollowUpReply,
         "Answer the user's follow-up about their ongoing career conversation or saved guidance. "
         "Use the supplied conversation and guidance as context. Treat engine scores as estimates. "

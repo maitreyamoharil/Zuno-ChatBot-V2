@@ -1,6 +1,6 @@
 """Node 3: create the consultation summary."""
 
-from Nodes.common import ask_gemini, format_history, node_result, start_node
+from Nodes.common import ask_llm, format_history, node_result, start_node
 from Nodes.schemas import ConversationSummary
 from SystemPrompt import SUMMARIZE_CONVERSATION_NODE_PROMPT
 
@@ -44,7 +44,7 @@ Create the required three-section summary. Use only information actually provide
 the user. Keep possible underlying factors tentative and clearly distinguish them from
 facts. Do not give a final verdict or decide for the user.
 """
-    result = await ask_gemini(
+    result = await ask_llm(
         ConversationSummary,
         SUMMARIZE_CONVERSATION_NODE_PROMPT,
         context,

@@ -12,10 +12,11 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
-from config import ALLOWED_ORIGINS, GEMINI_API_KEY, GEMINI_MODEL
+from config import ALLOWED_ORIGINS, GEMINI_API_KEY, GEMINI_MODEL, LLM_MODEL, LLM_PROVIDER
 from graph import chat_graph, summary_graph
 from Services.career_gateway import CareerGatewayError, fetch_user
 from Services.career_guidance import answer_follow_up, generate_guidance
+from Services.llm import LLMError, configuration_issue
 from Services.storage import init_db, load_session, save_session
 from state import create_initial_state
 
@@ -191,6 +192,9 @@ async def health_check():
         "service": "ZUNO Conversation API",
         "gemini_configured": bool(GEMINI_API_KEY),
         "gemini_model": GEMINI_MODEL,
+        "llm_provider": LLM_PROVIDER,
+        "llm_model": LLM_MODEL if LLM_PROVIDER == "runpod" else GEMINI_MODEL,
+        "llm_configured": configuration_issue() is None,
     }
 
 
@@ -277,18 +281,15 @@ async def chat(request: ChatRequest):
                 result = working_state
             else:
                 result = await chat_graph.ainvoke(working_state)
+        except LLMError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
         except Exception as exc:
             logger.exception("Chat graph failed for session %s", session_id)
-            if "GEMINI_API_KEY is missing" in str(exc):
-                raise HTTPException(
-                    status_code=503,
-                    detail="Gemini API key is not configured on the server.",
-                ) from exc
             raise HTTPException(
                 status_code=502,
                 detail=(
                     "ZUNO could not process this message. Check the server logs "
-                    "and Gemini API configuration."
+                    "and LLM configuration."
                 ),
             ) from exc
 
@@ -336,13 +337,10 @@ async def summarize(request: SessionRequest):
 
         try:
             result = await summary_graph.ainvoke(working_state)
+        except LLMError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
         except Exception as exc:
             logger.exception("Summary graph failed for session %s", session_id)
-            if "GEMINI_API_KEY is missing" in str(exc):
-                raise HTTPException(
-                    status_code=503,
-                    detail="Gemini API key is not configured on the server.",
-                ) from exc
             raise HTTPException(
                 status_code=502,
                 detail=(
@@ -382,12 +380,10 @@ async def career_guidance(request: SessionRequest):
             raise HTTPException(409, "Complete the career summary before proceeding.")
         try:
             state["guidance"] = await generate_guidance(state)
-        except CareerGatewayError as exc:
+        except (CareerGatewayError, LLMError) as exc:
             raise HTTPException(exc.status, str(exc)) from exc
         except Exception as exc:
             logger.exception("Career guidance failed for session %s", request.session_id)
-            if "GEMINI_API_KEY is missing" in str(exc):
-                raise HTTPException(503, "Gemini API key is not configured on the server.") from exc
             raise HTTPException(502, "Career guidance could not be generated. Try Proceed again.") from exc
         state["workflow_stage"] = "guidance_ready"
         save_session(state)

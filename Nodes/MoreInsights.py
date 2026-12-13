@@ -1,6 +1,6 @@
 """Node 2: ask tailored follow-up questions and stay with the locked concern."""
 
-from Nodes.common import ask_gemini, format_history, node_result, start_node
+from Nodes.common import ask_llm, format_history, node_result, start_node
 from Nodes.career_question_bank import (
     CAREER_FALLBACK_ORDER,
     CAREER_QUESTION_BY_ID,
@@ -75,7 +75,7 @@ Select exactly 5 unique IDs for this specific user. Do not select questions the 
 already answered or profile details that are already supplied. Return IDs in the order
 that they should be asked. Also write one short opening_message.
 """
-    result = await ask_gemini(
+    result = await ask_llm(
         CareerQuestionSelection,
         CAREER_QUESTION_SELECTION_PROMPT,
         context,
@@ -100,7 +100,7 @@ Create 3 to 5 concise follow-up questions specific to this concern. Avoid asking
 information already supplied. Explore the situation, what has happened, what the user
 has tried, and what they hope to understand or change. Ask only one question per turn.
 """
-    result = await ask_gemini(
+    result = await ask_llm(
         InsightQuestionSet,
         MORE_INSIGHTS_NODE_PROMPT,
         context,
@@ -185,7 +185,7 @@ Classify the latest message. A relevant answer or clarification is answer_curren
 brief courtesy exchange is small_talk. A different personal concern is new_personal_topic.
 General trivia or an unrelated task is out_of_scope. If uncertain, choose unclear.
 """
-    intent = await ask_gemini(
+    intent = await ask_llm(
         TopicIntent,
         TOPIC_INTENT_PROMPT,
         context,
