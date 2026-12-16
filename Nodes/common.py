@@ -3,10 +3,9 @@
 import json
 from typing import TypeVar
 
-from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel
 
-from config import get_llm
+from Services.llm import generate_structured
 from SystemPrompt import SYSTEM_PROMPT
 
 SchemaType = TypeVar("SchemaType", bound=BaseModel)
@@ -48,20 +47,15 @@ PERSONALIZATION RULES
     return f"{SYSTEM_PROMPT}\n\n{profile_context}"
 
 
-async def ask_gemini(
+async def ask_llm(
     schema: type[SchemaType],
     node_prompt: str,
     user_context: str,
     state: dict | None = None,
 ) -> SchemaType:
-    """Ask Gemini for a validated structured response with dynamic profile context."""
-    structured_model = get_llm().with_structured_output(schema)
+    """Ask the configured model for a structured response with profile context."""
     profile_prompt = build_dynamic_system_prompt(state)
-    messages = [
-        SystemMessage(content=f"{profile_prompt}\n\n{node_prompt}"),
-        HumanMessage(content=user_context),
-    ]
-    return await structured_model.ainvoke(messages)
+    return await generate_structured(schema, f"{profile_prompt}\n\n{node_prompt}", user_context)
 
 
 def format_history(history: list[dict[str, str]], limit: int = 25) -> str:

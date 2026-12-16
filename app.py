@@ -1,4 +1,4 @@
-"""FastAPI entry point for the persistent ZUNO two-API workflow."""
+"""FastAPI entry point for ZUNO conversations and career guidance."""
 
 import asyncio
 import copy
@@ -8,12 +8,15 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
-from config import ALLOWED_ORIGINS, GEMINI_API_KEY, GEMINI_MODEL
+from config import ALLOWED_ORIGINS, GEMINI_API_KEY, GEMINI_MODEL, LLM_MODEL, LLM_PROVIDER
 from graph import chat_graph, summary_graph
+from Services.career_gateway import CareerGatewayError, fetch_user
+from Services.career_guidance import answer_follow_up, generate_guidance
+from Services.llm import LLMError, configuration_issue
 from Services.storage import init_db, load_session, save_session
 from state import create_initial_state
 
@@ -24,7 +27,7 @@ app = FastAPI(
     title="ZUNO Conversation API",
     description=(
         "A persistent, turn-based LangGraph API. POST /api/chat gathers insight; "
-        "POST /api/summarize creates and saves the final summary once."
+        "POST /api/summarize saves the summary before career guidance."
     ),
     version="3.1.0",
 )
@@ -49,6 +52,7 @@ class SessionCreateRequest(BaseModel):
     user_id: str = Field(min_length=1, max_length=120)
     user_name: str | None = Field(default=None, max_length=120)
     user_details: dict[str, Any] = Field(default_factory=dict)
+    lookup_user_details: bool = False
 
 
 class ChatRequest(BaseModel):
@@ -62,10 +66,13 @@ class ChatRequest(BaseModel):
     user_details: dict[str, Any] = Field(default_factory=dict)
 
 
-class SummarizeRequest(BaseModel):
+class UserRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
     user_id: str = Field(min_length=1, max_length=120)
+
+
+class SessionRequest(UserRequest):
     session_id: str = Field(min_length=1, max_length=120)
 
 
@@ -99,6 +106,16 @@ def make_api_response(state: dict) -> dict:
         },
         "summary": state.get("summary") or None,
         "summary_saved": state.get("summary_saved", False),
+        "proceed_available": state.get("workflow_stage") == "summarized",
+    }
+
+
+def session_snapshot(state: dict, status: str) -> dict:
+    return {
+        **make_api_response(state),
+        "session_closed": status == "closed",
+        "chat_history": state.get("chat_history", []),
+        "guidance": state.get("guidance"),
     }
 
 
@@ -140,8 +157,8 @@ async def get_session_lock(session_id: str) -> asyncio.Lock:
         return SESSION_LOCKS[session_id]
 
 
-async def get_session_or_error(session_id: str, user_id: str):
-    """Load a persisted session and enforce ownership/lifecycle checks."""
+def get_session_or_error(session_id: str, user_id: str, *, allow_closed: bool = False):
+    """Load a persisted session and enforce ownership and lifecycle checks."""
     state, status = load_session(session_id)
 
     if state is None:
@@ -156,7 +173,7 @@ async def get_session_or_error(session_id: str, user_id: str):
             detail="This session does not belong to the supplied user_id.",
         )
 
-    if status == "closed":
+    if status == "closed" and not allow_closed:
         raise HTTPException(
             status_code=410,
             detail=(
@@ -165,7 +182,7 @@ async def get_session_or_error(session_id: str, user_id: str):
             ),
         )
 
-    return state, await get_session_lock(session_id)
+    return state, status
 
 
 @app.get("/health")
@@ -175,6 +192,9 @@ async def health_check():
         "service": "ZUNO Conversation API",
         "gemini_configured": bool(GEMINI_API_KEY),
         "gemini_model": GEMINI_MODEL,
+        "llm_provider": LLM_PROVIDER,
+        "llm_model": LLM_MODEL if LLM_PROVIDER == "runpod" else GEMINI_MODEL,
+        "llm_configured": configuration_issue() is None,
     }
 
 
@@ -183,6 +203,13 @@ async def create_session(request: SessionCreateRequest):
     """Create a new consultation and persist its opening state."""
     user_id = request.user_id.strip()
     user_name = (request.user_name or "").strip()
+    user_details = dict(request.user_details)
+    if request.lookup_user_details:
+        try:
+            profile = await fetch_user(user_id)
+        except CareerGatewayError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+        user_details["career_profile"] = profile.model_dump(exclude={"user_id"}, exclude_none=True)
     session_id = str(uuid4())
     created_at = datetime.now(timezone.utc).isoformat()
 
@@ -191,7 +218,7 @@ async def create_session(request: SessionCreateRequest):
         session_id=session_id,
         created_at=created_at,
         user_name=user_name,
-        user_details=request.user_details,
+        user_details=user_details,
     )
 
     first_name = user_name.split()[0] if user_name else ""
@@ -211,17 +238,15 @@ async def chat(request: ChatRequest):
     """API 1: run identification and insight nodes until open_button is true."""
     session_id = request.session_id.strip()
     user_id = request.user_id.strip()
-    _, session_lock = await get_session_or_error(session_id, user_id)
+    get_session_or_error(session_id, user_id)
 
-    async with session_lock:
+    async with await get_session_lock(session_id):
         # Reload inside the lock so we always work from the latest persisted version.
-        current_state, status = load_session(session_id)
-        if current_state is None:
-            raise HTTPException(status_code=404, detail="Session not found.")
-        if current_state.get("user_id") != user_id:
-            raise HTTPException(status_code=403, detail="Session ownership check failed.")
-        if status == "closed":
-            raise HTTPException(status_code=410, detail="This consultation is already completed and closed.")
+        current_state, _ = get_session_or_error(session_id, user_id)
+
+        stage = current_state.get("workflow_stage")
+        if stage in {"summarized", "guidance_ready"}:
+            raise HTTPException(409, "Open career guidance and select Return to Chat to continue.")
 
         if (
             current_state.get("workflow_stage") == "ready_to_summarize"
@@ -251,19 +276,20 @@ async def chat(request: ChatRequest):
         working_state["response"] = ""
 
         try:
-            result = await chat_graph.ainvoke(working_state)
+            if stage == "follow_up":
+                working_state["response"] = await answer_follow_up(working_state)
+                result = working_state
+            else:
+                result = await chat_graph.ainvoke(working_state)
+        except LLMError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
         except Exception as exc:
             logger.exception("Chat graph failed for session %s", session_id)
-            if "GEMINI_API_KEY is missing" in str(exc):
-                raise HTTPException(
-                    status_code=503,
-                    detail="Gemini API key is not configured on the server.",
-                ) from exc
             raise HTTPException(
                 status_code=502,
                 detail=(
                     "ZUNO could not process this message. Check the server logs "
-                    "and Gemini API configuration."
+                    "and LLM configuration."
                 ),
             ) from exc
 
@@ -283,23 +309,16 @@ async def chat(request: ChatRequest):
 
 
 @app.post("/api/summarize")
-async def summarize(request: SummarizeRequest):
-    """API 2: create the summary, save it, then mark the session closed."""
+async def summarize(request: SessionRequest):
+    """Save the summary and offer career guidance when applicable."""
     session_id = request.session_id.strip()
     user_id = request.user_id.strip()
-    _, session_lock = await get_session_or_error(session_id, user_id)
+    get_session_or_error(session_id, user_id)
 
-    async with session_lock:
-        current_state, status = load_session(session_id)
-        if current_state is None:
-            raise HTTPException(status_code=404, detail="Session not found.")
-        if current_state.get("user_id") != user_id:
-            raise HTTPException(status_code=403, detail="Session ownership check failed.")
-        if status == "closed" or current_state.get("summary_saved"):
-            raise HTTPException(
-                status_code=410,
-                detail="This consultation has already been summarized and closed.",
-            )
+    async with await get_session_lock(session_id):
+        current_state, status = get_session_or_error(session_id, user_id)
+        if current_state.get("summary_saved"):
+            return session_snapshot(current_state, status)
 
         if (
             not current_state.get("open_button")
@@ -318,13 +337,10 @@ async def summarize(request: SummarizeRequest):
 
         try:
             result = await summary_graph.ainvoke(working_state)
+        except LLMError as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
         except Exception as exc:
             logger.exception("Summary graph failed for session %s", session_id)
-            if "GEMINI_API_KEY is missing" in str(exc):
-                raise HTTPException(
-                    status_code=503,
-                    detail="Gemini API key is not configured on the server.",
-                ) from exc
             raise HTTPException(
                 status_code=502,
                 detail=(
@@ -333,9 +349,73 @@ async def summarize(request: SummarizeRequest):
                 ),
             ) from exc
 
-        # The summary node stores the final assistant message in chat_history and
-        # saves the completed consultation before this session is marked closed.
-        save_session(result, status="closed")
-        response = make_api_response(result)
-        response["session_closed"] = True
-        return response
+        if result.get("identified_category") == "career":
+            result["workflow_stage"] = "summarized"
+            result["response"] += (
+                "\n\nSelect **Proceed** for your **Overall Guidance**, **Career Outlook**, "
+                "**What You Need**, and **Action Steps**."
+            )
+            result["chat_history"][-1]["content"] = result["response"]
+            status = "active"
+        else:
+            status = "closed"
+        save_session(result, status=status)
+        return session_snapshot(result, status)
+
+
+@app.get("/api/sessions/{session_id}")
+async def read_session(session_id: str, user_id: str = Query(min_length=1, max_length=120)):
+    state, status = get_session_or_error(session_id, user_id.strip(), allow_closed=True)
+    return session_snapshot(state, status)
+
+
+@app.post("/api/career-guidance")
+async def career_guidance(request: SessionRequest):
+    get_session_or_error(request.session_id, request.user_id)
+    async with await get_session_lock(request.session_id):
+        state, status = get_session_or_error(request.session_id, request.user_id)
+        if state.get("guidance"):
+            return session_snapshot(state, status)
+        if state.get("workflow_stage") != "summarized":
+            raise HTTPException(409, "Complete the career summary before proceeding.")
+        try:
+            state["guidance"] = await generate_guidance(state)
+        except (CareerGatewayError, LLMError) as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+        except Exception as exc:
+            logger.exception("Career guidance failed for session %s", request.session_id)
+            raise HTTPException(502, "Career guidance could not be generated. Try Proceed again.") from exc
+        state["workflow_stage"] = "guidance_ready"
+        save_session(state)
+        return session_snapshot(state, status)
+
+
+@app.post("/api/sessions/{session_id}/resume")
+async def resume_chat(session_id: str, request: UserRequest):
+    get_session_or_error(session_id, request.user_id)
+    async with await get_session_lock(session_id):
+        state, status = get_session_or_error(session_id, request.user_id)
+        if not state.get("guidance"):
+            raise HTTPException(409, "Generate career guidance before returning to chat.")
+        prompt = "What would you like to follow up on?"
+        message = {"role": "assistant", "content": prompt}
+        if not state["chat_history"] or state["chat_history"][-1] != message:
+            state["chat_history"].append(message)
+        state["workflow_stage"] = "follow_up"
+        state["response"] = prompt
+        save_session(state)
+        return session_snapshot(state, status)
+
+
+@app.post("/api/sessions/{session_id}/close")
+async def close_chat(session_id: str, request: UserRequest):
+    get_session_or_error(session_id, request.user_id, allow_closed=True)
+    async with await get_session_lock(session_id):
+        state, status = get_session_or_error(session_id, request.user_id, allow_closed=True)
+        if status == "closed":
+            return session_snapshot(state, status)
+        if not state.get("guidance"):
+            raise HTTPException(409, "Generate career guidance before starting your journey.")
+        state["workflow_stage"] = "completed"
+        save_session(state, status="closed")
+        return session_snapshot(state, "closed")

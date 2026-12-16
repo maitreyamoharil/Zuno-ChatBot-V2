@@ -1,4 +1,4 @@
-"""Structured response schemas used by Gemini."""
+"""Structured response schemas for the chatbot's LLM calls."""
 
 from typing import Literal
 
@@ -45,7 +45,7 @@ class CareerQuestionSelection(BaseModel):
     )
     question_ids: list[int] = Field(
         description=(
-            "Select 5 to 10 unique question IDs from the supplied 25-question bank. "
+            "Select exactly 5 unique question IDs from the supplied 25-question bank. "
             "Order them from most useful to least useful. Never invent IDs."
         )
     )

@@ -2,19 +2,24 @@
 
 import json
 import sqlite3
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from typing import Any
 
 from config import DATABASE_FILE
 
 
-def _connect() -> sqlite3.Connection:
+@contextmanager
+def _connect() -> Iterator[sqlite3.Connection]:
     DATABASE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(DATABASE_FILE, timeout=30)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute("PRAGMA foreign_keys=ON")
-    connection.execute("PRAGMA busy_timeout=30000")
-    return connection
+    with closing(sqlite3.connect(DATABASE_FILE, timeout=30)) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA busy_timeout=30000")
+        with connection:
+            yield connection
 
 
 def init_db() -> None:
@@ -80,6 +85,13 @@ def save_session(state: dict[str, Any], status: str = "active") -> None:
                 state.get("created_at", ""),
             ),
         )
+        if status == "closed":
+            record = {
+                **state,
+                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "category": state.get("identified_category"),
+            }
+            _save_consultation(connection, record)
 
 
 def load_session(session_id: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -96,33 +108,32 @@ def load_session(session_id: str) -> tuple[dict[str, Any] | None, str | None]:
     return json.loads(row["state_json"]), row["status"]
 
 
-def save_consultation(record: dict[str, Any]) -> None:
-    """Save the completed consultation; session_id makes the write idempotent."""
-    with _connect() as connection:
-        connection.execute(
-            """
-            INSERT INTO consultations (
-                session_id, user_id, created_at, completed_at,
-                category, initial_query, record_json
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(session_id) DO UPDATE SET
-                user_id = excluded.user_id,
-                completed_at = excluded.completed_at,
-                category = excluded.category,
-                initial_query = excluded.initial_query,
-                record_json = excluded.record_json
-            """,
-            (
-                record["session_id"],
-                record["user_id"],
-                record.get("created_at", ""),
-                record.get("completed_at", ""),
-                record.get("category"),
-                record.get("initial_query"),
-                json.dumps(record, ensure_ascii=False, default=str),
-            ),
+def _save_consultation(connection: sqlite3.Connection, record: dict[str, Any]) -> None:
+    """Write the final consultation in the same transaction as session closure."""
+    connection.execute(
+        """
+        INSERT INTO consultations (
+            session_id, user_id, created_at, completed_at,
+            category, initial_query, record_json
         )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id) DO UPDATE SET
+            user_id = excluded.user_id,
+            completed_at = excluded.completed_at,
+            category = excluded.category,
+            initial_query = excluded.initial_query,
+            record_json = excluded.record_json
+        """,
+        (
+            record["session_id"],
+            record["user_id"],
+            record.get("created_at", ""),
+            record.get("completed_at", ""),
+            record.get("category"),
+            record.get("initial_query"),
+            json.dumps(record, ensure_ascii=False, default=str),
+        ),
+    )
 
 
 def get_consultation(session_id: str, user_id: str) -> dict[str, Any] | None:

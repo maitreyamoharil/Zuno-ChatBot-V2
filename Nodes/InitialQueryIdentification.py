@@ -1,6 +1,6 @@
 """Node 1: identify the main concern and explicitly lock its category."""
 
-from Nodes.common import ask_gemini, node_result, start_node
+from Nodes.common import ask_llm, node_result, start_node
 from Nodes.schemas import InitialClassification, CategoryConfirmation
 from SystemPrompt import INITIAL_QUERY_NODE_PROMPT, CATEGORY_CONFIRMATION_PROMPT
 
@@ -29,7 +29,7 @@ Determine whether the user confirmed the proposed topic, corrected it, made smal
 asked something unrelated, or gave an unclear response. Do not infer confirmation from
 an ambiguous 'no' or unrelated statement.
 """
-        result = await ask_gemini(
+        result = await ask_llm(
             CategoryConfirmation,
             CATEGORY_CONFIRMATION_PROMPT,
             context,
@@ -90,7 +90,7 @@ Identify the main personal concern, if one is present. If it is clearly about ca
 relationships, acknowledge the underlying concern and propose a category for confirmation.
 Do not ask a deeper discovery question yet.
 """
-    result = await ask_gemini(
+    result = await ask_llm(
         InitialClassification,
         INITIAL_QUERY_NODE_PROMPT,
         context,

@@ -1,20 +1,27 @@
-"""Application settings and the shared Gemini model."""
+"""Application settings loaded from the backend environment."""
 
 import os
-from functools import lru_cache
 from pathlib import Path
 
 from dotenv import load_dotenv
-from langchain_google_genai import ChatGoogleGenerativeAI
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "gemini").strip().lower() or "gemini"
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "").strip().rstrip("/")
+LLM_MODEL = os.getenv("LLM_MODEL", "").strip()
+LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip()
 GEMINI_THINKING_LEVEL = os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower()
+CAREER_GATEWAY_URL = os.getenv("CAREER_GATEWAY_URL", "").strip().rstrip("/")
+CAREER_GATEWAY_API_KEY = os.getenv("CAREER_GATEWAY_API_KEY", "").strip()
 
-if GEMINI_THINKING_LEVEL not in {"low", "medium", "high"}:
+if LLM_PROVIDER not in {"gemini", "runpod"}:
+    raise ValueError("LLM_PROVIDER must be gemini or runpod.")
+
+if LLM_PROVIDER == "gemini" and GEMINI_THINKING_LEVEL not in {"low", "medium", "high"}:
     raise ValueError("GEMINI_THINKING_LEVEL must be low, medium, or high.")
 
 DATABASE_FILE = Path(
@@ -28,18 +35,3 @@ ALLOWED_ORIGINS = [
     ).split(",")
     if origin.strip()
 ]
-
-
-@lru_cache(maxsize=1)
-def get_llm() -> ChatGoogleGenerativeAI:
-    """Create one cached Gemini model instance."""
-    if not GEMINI_API_KEY or GEMINI_API_KEY == "PASTE_YOUR_GEMINI_API_KEY_HERE":
-        raise RuntimeError(
-            "GEMINI_API_KEY is missing. Add your Google AI Studio API key to .env."
-        )
-
-    return ChatGoogleGenerativeAI(
-        model=GEMINI_MODEL,
-        api_key=GEMINI_API_KEY,
-        thinking_level=GEMINI_THINKING_LEVEL,
-    )
