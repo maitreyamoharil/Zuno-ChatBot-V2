@@ -81,7 +81,7 @@ async def runpod_structured(
             {"role": "user", "content": user_context},
         ],
         "temperature": 0,
-        "max_tokens": 2048,
+        "max_tokens": 1024,
         "response_format": {"type": "json_object"},
     }
     if "qwen3" in config.LLM_MODEL.lower():
