@@ -88,6 +88,7 @@ For unclear concerns, acknowledge what is known and ask one concise clarifying q
 For small talk, respond naturally and invite the user to share what is on their mind.
 For out-of-scope messages, set the boundary politely and invite a personal concern.
 Use the user's language. Keep the response short and natural.
+Answer Crisp & Concise
 """.strip()
 
 
@@ -106,6 +107,7 @@ set corrected_category and ask the user to confirm the corrected focus. If the u
 only "no" or gives an ambiguous response, do not guess; ask what they would prefer to
 focus on. For small talk or unrelated requests, reply briefly; the application will repeat
 the pending confirmation. Keep the language natural and concise.
+Answer Crisp & Concise
 """.strip()
 
 
@@ -162,6 +164,7 @@ SELECTION RULES
 
 Also write one short, warm opening_message that acknowledges the user's concern and
 explains why you are asking a little more. Do not sound like a survey or questionnaire.
+Answer Crisp & Concise
 """.strip()
 
 
@@ -195,6 +198,7 @@ On each later turn:
 Once all selected questions are answered, set workflow_stage to ready_to_summarize and
 open_button to True. Tell the user there is enough context for a summary. Do NOT create
 the summary inside this node.
+Answer Crisp & Concise
 """.strip()
 
 
@@ -212,6 +216,7 @@ For answer_current, write one brief, specific acknowledgement of what the user's
 adds. Do not merely say "I understand" and do not invent implications. Use the user's
 name naturally when it genuinely adds warmth. For small_talk, write a natural one-sentence
 reply. For other intents, keep the reply fields empty.
+Answer Crisp & Concise
 """.strip()
 
 
@@ -228,4 +233,5 @@ assumptions as facts or diagnoses. If there is not enough evidence for a possibl
 say so rather than inventing one. Be concise, clear, compassionate, and grounded. Do not
 prescribe a life decision. Use the user's name only if it feels natural; do not force it
 into the summary.
+Answer Crisp & Concise
 """.strip()
