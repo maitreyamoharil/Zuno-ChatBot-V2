@@ -15,6 +15,7 @@ LLM_API_KEY = os.getenv("LLM_API_KEY", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip()
 GEMINI_THINKING_LEVEL = os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower()
+USER_LOOKUP_URL = os.getenv("USER_LOOKUP_URL", "").strip().rstrip("/")
 CAREER_GATEWAY_URL = os.getenv("CAREER_GATEWAY_URL", "").strip().rstrip("/")
 CAREER_GATEWAY_API_KEY = os.getenv("CAREER_GATEWAY_API_KEY", "").strip()
 

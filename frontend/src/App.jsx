@@ -95,7 +95,7 @@ export default function App() {
       .then((reply) => {
         if (controller.signal.aborted) return
         applySnapshot(reply)
-        setUserName(reply.user_name)
+        if (!savedChat.lookupUser) setUserName(reply.user_name)
       })
       .catch((error) => {
         if (!controller.signal.aborted) setError(error.message)
@@ -148,8 +148,8 @@ export default function App() {
     if (!message || inFlight.current || phase !== 'chat') return
 
     const profile = { user_id: userId.trim(), user_name: userName.trim() }
-    if (!profile.user_id || !profile.user_name) {
-      setError('Enter your user ID and name to start chatting.')
+    if (!profile.user_id || (!session && !lookupUser && !profile.user_name)) {
+      setError(lookupUser ? 'Enter your user ID to start chatting.' : 'Enter your user ID and name to start chatting.')
       const missingInput = profile.user_id ? userNameInput : userIdInput
       missingInput.current?.focus()
       return
@@ -256,7 +256,7 @@ export default function App() {
             </label>
             <label>
               <span>Name</span>
-              <Input ref={userNameInput} required maxLength={120} value={userName} onChange={(event) => setUserName(event.target.value)} placeholder="Your name" autoComplete="name" readOnly={profileLocked} />
+              <Input ref={userNameInput} required={!lookupUser} maxLength={120} value={userName} onChange={(event) => setUserName(event.target.value)} placeholder={lookupUser ? 'Optional with lookup' : 'Your name'} autoComplete="name" readOnly={profileLocked} />
             </label>
             <label className="profile-lookup">
               <input type="checkbox" checked={lookupUser} onChange={(event) => setLookupUser(event.target.checked)} disabled={profileLocked} />
