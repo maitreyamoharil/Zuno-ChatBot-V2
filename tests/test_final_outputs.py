@@ -1,6 +1,8 @@
 import unittest
 from copy import deepcopy
 from datetime import datetime, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -8,7 +10,8 @@ from pydantic import ValidationError
 
 import app as api
 from Nodes.schemas import ConversationSummary, GuidanceSections
-from Services.career_gateway import DirectionResult
+from Services import storage
+from Services.career_gateway import CareerGatewayError, DirectionResult
 from state import create_initial_state
 
 
@@ -95,7 +98,7 @@ class FinalOutputTests(unittest.TestCase):
             self.assertIn('"standard_profession": "Data analyst"', context)
             return schema.model_validate(GUIDANCE)
 
-        self.start_patch("Nodes.common.generate_structured", side_effect=generate)
+        self.start_patch("Services.llm.generate_structured", side_effect=generate)
         engine_call = self.start_patch("Services.career_gateway.gateway_request", return_value=overview_with_direction(self.engine))
 
         summary_response = self.client.post("/api/summarize", json=self.request)
@@ -163,7 +166,7 @@ class FinalOutputTests(unittest.TestCase):
             self.assertIn("Reflect relevant warnings", prompt)
             return schema.model_validate(sparse_guidance)
 
-        self.start_patch("Nodes.common.generate_structured", side_effect=generate)
+        self.start_patch("Services.llm.generate_structured", side_effect=generate)
         self.start_patch("Services.career_gateway.gateway_request", return_value=overview_with_direction(engine))
 
         summary = self.client.post("/api/summarize", json=self.request)
@@ -181,7 +184,7 @@ class FinalOutputTests(unittest.TestCase):
                 "possible_underlying_factors": ["Limited time may make it harder to try a new field."],
             },
         )
-        self.start_patch("Nodes.common.generate_structured", return_value=GuidanceSections(**GUIDANCE))
+        self.start_patch("Services.llm.generate_structured", return_value=GuidanceSections(**GUIDANCE))
         self.start_patch("Services.career_gateway.gateway_request", return_value=overview_with_direction(self.engine))
         response = self.client.post("/api/career-guidance", json=self.request)
         self.assertEqual(response.status_code, 200, response.text)
@@ -205,10 +208,80 @@ class FinalOutputTests(unittest.TestCase):
             return schema.model_validate(GUIDANCE)
 
         self.start_patch("Services.career_gateway.gateway_request", return_value=overview)
-        self.start_patch("Nodes.common.generate_structured", side_effect=generate)
+        self.start_patch("Services.llm.generate_structured", side_effect=generate)
         response = self.client.post("/api/career-guidance", json=self.request)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["guidance"], {"sections": GUIDANCE, "engine": None})
+
+    def test_gateway_failures_retry_and_close_preserve_sqlite_record(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.start_patch("Services.storage.DATABASE_FILE", new=Path(directory) / "test.db")
+        self.start_patch("app.load_session", new=storage.load_session)
+        self.start_patch("app.save_session", new=storage.save_session)
+        storage.init_db()
+        self.state.update(workflow_stage="summarized", summary=SUMMARY, summary_saved=True, open_button=False)
+        storage.save_session(self.state)
+
+        full = overview_with_direction(self.engine)
+        partial = deepcopy(full)
+        partial["results"][0]["answer"] = {"available_information": "Compare requirements first."}
+        partial["results"][0]["warnings"] = ["Rankings unavailable"]
+        partial["errors"] = {"timing": "Internal upstream text"}
+        gateway = self.start_patch("Services.career_gateway.gateway_request", side_effect=[
+            CareerGatewayError(503, "The Career Engine is currently unavailable."),
+            {**full, "results": []},
+            {**full, "chart_of": {"user_id": "another-user"}},
+            {**full, "reference": "invalid"},
+            partial,
+        ])
+
+        async def generate(schema, prompt, context):
+            if schema.__name__ == "FollowUpReply":
+                self.assertIn(GUIDANCE["overall_guidance"], context)
+                return {"reply": "Compare two analyst job postings first."}
+            self.assertIn("Rankings unavailable", context)
+            self.assertIn('"unavailable_sub_engines": ["timing"]', context)
+            self.assertNotIn("Internal upstream text", context)
+            return GUIDANCE
+
+        provider = self.start_patch("Services.llm.generate_structured", side_effect=generate)
+        session_id = self.request["session_id"]
+        session_url = f"/api/sessions/{session_id}"
+        identity = {"user_id": self.request["user_id"]}
+        for status in (503, 502, 502, 502):
+            response = self.client.post("/api/career-guidance", json=self.request)
+            self.assertEqual(response.status_code, status, response.text)
+            self.assertEqual(storage.load_session(session_id), (self.state, "active"))
+        provider.assert_not_awaited()
+
+        response = self.client.post("/api/career-guidance", json=self.request)
+        self.assertEqual(response.status_code, 200, response.text)
+        snapshot = response.json()
+        self.assertEqual(snapshot["guidance"], {"sections": GUIDANCE, "engine": None})
+        self.assertEqual(snapshot["workflow_stage"], "guidance_ready")
+        self.assertEqual(self.client.get(session_url, params=identity).json(), snapshot)
+        self.assertEqual(self.client.post("/api/career-guidance", json=self.request).json(), snapshot)
+        self.assertEqual(gateway.await_count, 5)
+        provider.assert_awaited_once()
+
+        resumed = self.client.post(f"{session_url}/resume", json=identity)
+        self.assertEqual(resumed.status_code, 200, resumed.text)
+        self.assertEqual(resumed.json()["workflow_stage"], "follow_up")
+        follow_up = self.client.post("/api/chat", json={**self.request, "message": "What should I try?"})
+        self.assertEqual(follow_up.status_code, 200, follow_up.text)
+        self.assertEqual(follow_up.json()["message"], "Compare two analyst job postings first.")
+        self.assertEqual(gateway.await_count, 5)
+        self.assertIsNone(storage.get_consultation(**self.request))
+
+        closed = self.client.post(f"{session_url}/close", json=identity)
+        self.assertEqual(closed.status_code, 200, closed.text)
+        self.assertTrue(closed.json()["session_closed"])
+        self.assertEqual(self.client.post(f"{session_url}/close", json=identity).json(), closed.json())
+        self.assertEqual(self.client.get(session_url, params=identity).json(), closed.json())
+        record = storage.get_consultation(**self.request)
+        self.assertEqual(record["guidance"], snapshot["guidance"])
+        self.assertEqual(record["summary"], SUMMARY)
+        self.assertEqual(record["chat_history"][-1]["content"], follow_up.json()["message"])
 
     def test_invalid_model_output_is_rejected(self):
         cases = [
@@ -235,7 +308,7 @@ class FinalOutputTests(unittest.TestCase):
         async def generate(schema, prompt, context):
             return schema.model_validate({**SUMMARY, "what_we_understand": []})
 
-        self.start_patch("Nodes.common.generate_structured", side_effect=generate)
+        self.start_patch("Services.llm.generate_structured", side_effect=generate)
         with self.assertLogs("zuno-api", level="ERROR"):
             response = self.client.post("/api/summarize", json=self.request)
 

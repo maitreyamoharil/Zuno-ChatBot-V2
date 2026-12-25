@@ -5,12 +5,19 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
-Category = Literal["career", "relationship"]
+from Orchestration.domains import Category
 
 
-class InitialClassification(BaseModel):
+class ChatTaskOutput(BaseModel):
+    urgent_safety: bool = Field(
+        default=False,
+        description="The latest user message indicates immediate danger or imminent serious harm.",
+    )
+
+
+class InitialClassification(ChatTaskOutput):
     category: Literal[
-        "career", "relationship", "profile_question", "small_talk", "unclear", "out_of_scope"
+        Category, "profile_question", "small_talk", "unclear", "out_of_scope"
     ]
     acknowledgement: str = Field(
         description="A specific, brief acknowledgement of the user's actual concern."
@@ -29,7 +36,7 @@ class InitialClassification(BaseModel):
     )
 
 
-class CategoryConfirmation(BaseModel):
+class CategoryConfirmation(ChatTaskOutput):
     decision: Literal[
         "confirm", "correct", "profile_question", "unclear", "small_talk", "out_of_scope"
     ]
@@ -39,7 +46,7 @@ class CategoryConfirmation(BaseModel):
     )
 
 
-class CareerQuestionSelection(BaseModel):
+class CareerQuestionSelection(ChatTaskOutput):
     opening_message: str = Field(
         description="One short, warm transition into the selected career questions."
     )
@@ -51,7 +58,7 @@ class CareerQuestionSelection(BaseModel):
     )
 
 
-class InsightQuestionSet(BaseModel):
+class InsightQuestionSet(ChatTaskOutput):
     opening_message: str = Field(
         description="One short, natural transition into the discovery questions."
     )
@@ -60,7 +67,7 @@ class InsightQuestionSet(BaseModel):
     )
 
 
-class TopicIntent(BaseModel):
+class TopicIntent(ChatTaskOutput):
     intent: Literal[
         "answer_current", "profile_question", "small_talk", "new_personal_topic", "out_of_scope", "unclear"
     ]
@@ -123,3 +130,32 @@ class GuidanceSections(BaseModel):
     )
     what_you_need: GuidanceCard = Field(description="Name a relevant skill or preparation step to check.")
     action_steps: GuidanceCard = Field(description="Give one or two practical actions the user can take soon.")
+
+
+class CareerPlan(CareerQuestionSelection):
+    excluded_question_ids: list[int] = Field(
+        default_factory=list,
+        description="Bank IDs whose questions are already answered or do not apply.",
+    )
+
+
+class ReplacementCareerQuestions(ChatTaskOutput):
+    questions: list[str] = Field(description="New career questions about missing information.")
+
+
+class DomainPlan(InsightQuestionSet):
+    excluded_fallback_numbers: list[int] = Field(
+        default_factory=list,
+        description="Numbers of fallback questions that are already answered or irrelevant.",
+    )
+
+
+class InsightTurn(TopicIntent):
+    also_answered: list[int] = Field(
+        default_factory=list,
+        description="Numbers of upcoming questions fully answered in the latest message.",
+    )
+
+
+class FollowUpReply(ChatTaskOutput):
+    reply: str = Field(min_length=1)

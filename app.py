@@ -23,7 +23,9 @@ from Nodes.chat_reply import (
     valid_chat_reply,
 )
 from Services.career_gateway import CareerGatewayError, fetch_user
-from Services.career_guidance import answer_follow_up, generate_guidance
+from Services.career_guidance import answer_follow_up
+from Orchestration.core import URGENT_SAFETY_REPLY, UrgentSafetyTurn, generate_guidance
+from Orchestration.domains import DOMAINS
 from Services.llm import LLMError, configuration_issue
 from Services.storage import init_db, load_session, save_session
 from state import create_initial_state, normalize_career_profile
@@ -93,6 +95,11 @@ def make_api_response(state: dict) -> dict:
     """Expose workflow progress and enough profile metadata to debug data flow."""
     questions = state.get("counter_questions", [])
     answers = state.get("counter_answers", [])
+    stage = state.get("workflow_stage")
+    domain = DOMAINS.get(state.get("identified_category"))
+    guidance_coming_soon = bool(
+        stage == "completed" and state.get("summary_saved") and domain and not domain.guidance_engine
+    )
     return {
         "user_id": state["user_id"],
         "session_id": state["session_id"],
@@ -103,7 +110,7 @@ def make_api_response(state: dict) -> dict:
         "node_status": state.get("node_status"),
         "executed_nodes": state.get("executed_nodes", []),
         "message": state.get("response", ""),
-        "workflow_stage": state.get("workflow_stage"),
+        "workflow_stage": stage,
         "category": state.get("identified_category"),
         "category_locked": state.get("category_locked", False),
         "open_button": state.get("open_button", False),
@@ -114,7 +121,8 @@ def make_api_response(state: dict) -> dict:
         },
         "summary": state.get("summary") or None,
         "summary_saved": state.get("summary_saved", False),
-        "proceed_available": state.get("workflow_stage") == "summarized",
+        "proceed_available": stage == "summarized" or guidance_coming_soon,
+        "guidance_coming_soon": guidance_coming_soon,
     }
 
 
@@ -296,6 +304,9 @@ async def chat(request: ChatRequest):
                 result = working_state
             else:
                 result = await chat_graph.ainvoke(working_state)
+        except UrgentSafetyTurn:
+            working_state["response"] = URGENT_SAFETY_REPLY
+            result = working_state
         except LLMError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
         except Exception as exc:
@@ -333,7 +344,7 @@ async def chat(request: ChatRequest):
 
 @app.post("/api/summarize")
 async def summarize(request: SessionRequest):
-    """Save the summary and offer career guidance when applicable."""
+    """Save the summary and expose the domain's next step."""
     session_id = request.session_id.strip()
     user_id = request.user_id.strip()
     get_session_or_error(session_id, user_id)
@@ -372,7 +383,8 @@ async def summarize(request: SessionRequest):
                 ),
             ) from exc
 
-        if result.get("identified_category") == "career":
+        domain = DOMAINS.get(result.get("identified_category"))
+        if domain and domain.guidance_engine:
             result["workflow_stage"] = "summarized"
             status = "active"
         else:
@@ -394,7 +406,7 @@ async def career_guidance(request: SessionRequest):
         state, status = get_session_or_error(request.session_id, request.user_id)
         if state.get("guidance"):
             return session_snapshot(state, status)
-        if state.get("workflow_stage") != "summarized":
+        if state.get("workflow_stage") != "summarized" or state.get("identified_category") != "career":
             raise HTTPException(409, "Complete the career summary before proceeding.")
         try:
             state["guidance"] = await generate_guidance(state)

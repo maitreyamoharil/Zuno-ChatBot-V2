@@ -31,7 +31,7 @@ class ConversationReplyTests(unittest.IsolatedAsyncioTestCase):
             return schema.model_validate(next(responses))
 
         adapter = AsyncMock(side_effect=respond)
-        with patch("Nodes.common.generate_structured", adapter):
+        with patch("Services.llm.generate_structured", adapter):
             result = await chat_graph.ainvoke(state)
         self.assertEqual(adapter.await_count, len(model_outputs))
         self.assert_short_reply(result["response"])
@@ -359,7 +359,7 @@ class ConversationReplyTests(unittest.IsolatedAsyncioTestCase):
             )
 
         with (
-            patch("Nodes.common.generate_structured", new=AsyncMock(side_effect=respond)),
+            patch("Services.llm.generate_structured", new=AsyncMock(side_effect=respond)),
             patch("app.get_session_or_error", return_value=(state, "active")),
             patch("app.save_session") as save,
         ):
@@ -389,7 +389,10 @@ class ConversationReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(valid_chat_reply("Pick a role. Find a listing. Compare skills."))
 
     async def test_follow_up_retries_long_output_and_uses_bounded_fallback(self):
-        state = self.make_state(guidance={}, latest_user_message="What should I do first?")
+        state = self.make_state(
+            workflow_stage="follow_up", identified_category="career",
+            guidance={}, latest_user_message="What should I do first?",
+        )
         short_answer = "Start by comparing two relevant job listings. Note which skills appear in both listings."
         for retry, expected in (
             (short_answer, short_answer),
@@ -402,7 +405,7 @@ class ConversationReplyTests(unittest.IsolatedAsyncioTestCase):
                 async def respond(schema, _prompt, _context):
                     return schema(reply=next(replies))
 
-                with patch("Nodes.common.generate_structured", AsyncMock(side_effect=respond)) as adapter:
+                with patch("Services.llm.generate_structured", AsyncMock(side_effect=respond)) as adapter:
                     reply = await answer_follow_up(state)
                 self.assertEqual(adapter.await_count, 2)
                 self.assert_short_reply(reply)

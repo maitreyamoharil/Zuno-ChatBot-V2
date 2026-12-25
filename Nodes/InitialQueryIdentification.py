@@ -1,24 +1,20 @@
 """Node 1: identify the main concern and explicitly lock its category."""
 
 from Nodes.chat_reply import REPLY_FALLBACK, chat_reply, short_sentence
-from Nodes.common import ask_llm, node_result, start_node
-from Nodes.schemas import InitialClassification, CategoryConfirmation
-from SystemPrompt import INITIAL_QUERY_NODE_PROMPT, CATEGORY_CONFIRMATION_PROMPT
-
-
-CATEGORY_LABELS = {
-    "career": "Career",
-    "relationship": "Relationships",
-}
+from Nodes.common import node_result, start_node
+from Orchestration.core import run_task
+from Orchestration.domains import DOMAINS
 
 PERSONAL_INVITATION = "What would you like to talk about today?"
 BOUNDARY = "I can help you think through personal concerns."
 
 
 def confirmation_question(category: str | None) -> str:
-    label = CATEGORY_LABELS.get(category)
-    if label:
-        return f"Shall we make {label.lower()} our focus for today?"
+    domain = DOMAINS.get(category)
+    if domain:
+        if " " in domain.label:
+            return f"Shall we focus on {domain.label.lower()}?"
+        return f"Shall we make {domain.label.lower()} our focus for today?"
     return "What would you like to focus on?"
 
 
@@ -30,22 +26,7 @@ async def initial_query_identification_node(state: dict) -> dict:
     # A category has already been proposed; we are waiting for confirmation/correction.
     if state.get("workflow_stage") == "confirm_category":
         proposed_category = state.get("identified_category")
-        context = f"""
-Proposed topic: {proposed_category}
-Latest user message: {latest_message}
-Conversation so far:
-{state.get('chat_history', [])}
-
-Determine whether the user confirmed the proposed topic, corrected it, made small talk,
-asked something unrelated, or gave an unclear response. Do not infer confirmation from
-an ambiguous 'no' or unrelated statement.
-"""
-        result = await ask_llm(
-            CategoryConfirmation,
-            CATEGORY_CONFIRMATION_PROMPT,
-            context,
-            state=state,
-        )
+        result = await run_task("confirm_category", state)
 
         if result.decision == "confirm":
             return node_result(
@@ -66,6 +47,7 @@ an ambiguous 'no' or unrelated statement.
                 node_name,
                 chat_reply(short_sentence(result.response), confirmation_question(corrected)),
                 identified_category=corrected,
+                initial_query=latest_message if corrected != proposed_category else state.get("initial_query"),
                 category_locked=False,
                 workflow_stage="confirm_category",
             )
@@ -85,23 +67,9 @@ an ambiguous 'no' or unrelated statement.
         return node_result(state, node_name, response)
 
     # First message: identify a likely category, but do not lock it yet.
-    context = f"""
-Latest user message: {latest_message}
-Conversation so far:
-{state.get('chat_history', [])}
+    result = await run_task("identify_intent", state)
 
-Identify the main personal concern, if one is present. If it is clearly about career or
-relationships, acknowledge the underlying concern and propose a category for confirmation.
-Do not ask a deeper discovery question yet.
-"""
-    result = await ask_llm(
-        InitialClassification,
-        INITIAL_QUERY_NODE_PROMPT,
-        context,
-        state=state,
-    )
-
-    if result.category in CATEGORY_LABELS:
+    if result.category in DOMAINS:
         category = result.category
         response = chat_reply(
             short_sentence(result.acknowledgement),

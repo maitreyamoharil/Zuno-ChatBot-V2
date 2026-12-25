@@ -2,61 +2,22 @@
 
 import re
 
-from pydantic import BaseModel, Field
-
 from Nodes.chat_reply import MAX_FOLLOW_UP_WORDS, REPLY_FALLBACK, chat_reply, short_sentence
-from Nodes.common import ask_llm, format_history, node_result, start_node
+from Nodes.common import node_result, start_node
+from Orchestration.core import run_task
+from Orchestration.domains import DOMAINS
 from Nodes.career_question_bank import (
     CAREER_FALLBACK_ORDER,
     CAREER_QUESTION_BY_ID,
-    format_career_question_bank,
 )
-from Nodes.schemas import CareerQuestionSelection, InsightQuestionSet, TopicIntent
 from Services.llm import LLMError
 from state import conversation_profile
-from SystemPrompt import (
-    CAREER_QUESTION_SELECTION_PROMPT,
-    MORE_INSIGHTS_NODE_PROMPT,
-    TOPIC_INTENT_PROMPT,
-)
 
 
-FALLBACK_QUESTIONS = {"relationship": [
-    "What's hardest about this relationship?",
-    "How have you discussed it?",
-    "What would improve this relationship?",
-    "What support would help?",
-    "What next step feels manageable?",
-]}
 GENERIC_QUESTION = "What matters most to you?"
 SUMMARY_INVITATION = "Select Summarize Now whenever you feel ready."
 CAREER_QUESTION_COUNT = 5
 FINAL_YEAR_EDUCATION = re.compile(r"final[ -]year(?:\s+(?:of\s+|in\s+)?(.+))?", re.IGNORECASE)
-
-
-class CareerPlan(CareerQuestionSelection):
-    excluded_question_ids: list[int] = Field(
-        default_factory=list,
-        description="Bank IDs whose questions are already answered or do not apply.",
-    )
-
-
-class ReplacementCareerQuestions(BaseModel):
-    questions: list[str] = Field(description="New career questions about missing information.")
-
-
-class RelationshipPlan(InsightQuestionSet):
-    excluded_fallback_numbers: list[int] = Field(
-        default_factory=list,
-        description="Numbers of fallback questions that are already answered or irrelevant.",
-    )
-
-
-class InsightTurn(TopicIntent):
-    also_answered: list[int] = Field(
-        default_factory=list,
-        description="Numbers of upcoming questions fully answered in the latest message.",
-    )
 
 
 def career_fallback_context(state: dict, profile: dict, study_subject: str) -> tuple[list[int], set[int]]:
@@ -139,24 +100,8 @@ def select_valid_career_questions(
 
 
 async def create_career_question_plan(state: dict) -> tuple[str, list[int], list[str]]:
-    """Ask Gemini to choose five relevant questions from the fixed 25-question bank."""
-    context = f"""
-LOCKED CATEGORY: career
-USER'S INITIAL CONCERN: {state.get('initial_query')}
-LATEST USER MESSAGE: {state.get('latest_user_message')}
-
-FULL CONVERSATION SO FAR:
-{format_history(state.get('chat_history', []), limit=40)}
-
-THE 25-QUESTION CAREER BANK:
-{format_career_question_bank()}
-"""
-    result = await ask_llm(
-        CareerPlan,
-        CAREER_QUESTION_SELECTION_PROMPT,
-        context,
-        state=state,
-    )
+    """Ask the model to choose five relevant questions from the fixed 25-question bank."""
+    result = await run_task("plan_discovery", state)
 
     profile = conversation_profile(state.get("user_details") or {})
     education = FINAL_YEAR_EDUCATION.fullmatch(str(profile.get("education") or "").strip())
@@ -169,16 +114,9 @@ THE 25-QUESTION CAREER BANK:
         result.question_ids, excluded, result.excluded_question_ids, preferred
     )
     if missing := CAREER_QUESTION_COUNT - len(questions):
-        replacements = await ask_llm(
-            ReplacementCareerQuestions,
-            "Write distinct follow-up questions about this user's remaining career concerns. "
-            "Ask for one missing detail per question, using at most six words. "
-            "Avoid the selected and excluded topics, including rephrased bank questions. "
-            "Use the profile and conversation to avoid asking for any known details.",
-            f"{context}\nQuestions already selected: {questions}\n"
-            f"Bank IDs to avoid: {sorted(excluded.union(result.excluded_question_ids))}\n"
-            f"Number of new questions needed: {missing}",
-            state=state,
+        replacements = await run_task(
+            "replace_career_questions", state, selected=questions,
+            excluded=excluded.union(result.excluded_question_ids), missing=missing,
         )
         reserved = {question.casefold() for question in questions}
         reserved.update(
@@ -207,30 +145,8 @@ THE 25-QUESTION CAREER BANK:
 
 async def create_other_question_plan(state: dict) -> tuple[str, list[str]]:
     """Keep the existing shorter question plan for non-career categories."""
-    fallback = FALLBACK_QUESTIONS.get(state.get("identified_category"), [])
-    numbered_fallback = "\n".join(
-        f"{number}. {question}" for number, question in enumerate(fallback, start=1)
-    )
-    context = f"""
-Locked category: {state.get('identified_category')}
-User's original concern: {state.get('initial_query')}
-Conversation so far:
-{format_history(state.get('chat_history', []), limit=40)}
-
-Create 3 to 5 concise follow-up questions specific to this concern. Avoid asking for
-information already supplied. Explore the situation, what has happened, what the user
-has tried, and what they hope to understand or change. Ask only one question per turn.
-
-If any of these fallback questions are already answered, irrelevant, or duplicate one
-of your proposed questions, list their numbers in excluded_fallback_numbers.
-{numbered_fallback}
-"""
-    result = await ask_llm(
-        RelationshipPlan,
-        MORE_INSIGHTS_NODE_PROMPT,
-        context,
-        state=state,
-    )
+    fallback = DOMAINS[state["identified_category"]].fallback
+    result = await run_task("plan_discovery", state, fallback=fallback)
     clean_questions = (
         short_sentence(question, question=True, max_words=MAX_FOLLOW_UP_WORDS)
         for question in result.questions
@@ -259,7 +175,8 @@ def display_question(
     question = short_sentence(questions[index], question=True, max_words=MAX_FOLLOW_UP_WORDS)
     if question:
         return question
-    fallback = FALLBACK_QUESTIONS.get(category, [])
+    domain = DOMAINS.get(category)
+    fallback = domain.fallback if domain else ()
     question = fallback[index] if index < len(fallback) else GENERIC_QUESTION
     return question
 
@@ -314,31 +231,7 @@ async def more_insights_node(state: dict) -> dict:
 
     current_index = len(answers)
     original_question = state.get("current_question") or questions[current_index]
-    upcoming = "\n".join(
-        f"{index + 1}. {questions[index]}"
-        for index in range(current_index + 1, len(questions))
-    )
-    context = f"""
-Locked category: {state.get('identified_category')}
-Original concern: {state.get('initial_query')}
-User name: {state.get('user_name') or 'Not provided'}
-Pending question as last shown: {original_question}
-Upcoming questions:
-{upcoming or 'None'}
-Latest user message: {state.get('latest_user_message', '')}
-Recent conversation:
-{format_history(state.get('chat_history', []), limit=40)}
-
-Classify the latest message. A relevant answer or clarification is answer_current. A
-brief courtesy exchange is small_talk. A different personal concern is new_personal_topic.
-General trivia or an unrelated task is out_of_scope. If uncertain, choose unclear.
-"""
-    intent = await ask_llm(
-        InsightTurn,
-        TOPIC_INTENT_PROMPT,
-        context,
-        state=state,
-    )
+    intent = await run_task("assess_discovery_answer", state)
 
     if intent.intent == "profile_question":
         return node_result(state, node_name, short_sentence(intent.reply) or REPLY_FALLBACK)
