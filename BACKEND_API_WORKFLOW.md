@@ -57,7 +57,7 @@ Both chat and summarize compare the supplied `user_id` with the session's stored
 | `category_locked` | Boolean | True after explicit confirmation. |
 | `open_button` | Boolean | True when the client can offer the summary action. Returns to false on completion. |
 | `question_progress` | Object | `answered`, `total`, and `remaining`, computed from the answer and question arrays. |
-| `summary` | Object or null | `your_question` (string), `what_we_understand` (string array), and `possible_underlying_factors` (string array). Null before completion. |
+| `summary` | Object or null | `your_question` (string) and `what_we_understand` (array of takeaways) for new summaries. Null before completion. |
 | `summary_saved` | Boolean | True after the summary node writes the completed consultation. |
 | `session_closed` | Boolean | Added by `summarize()` on success and set to true. |
 
@@ -92,7 +92,7 @@ flowchart TD
 ### Startup and session creation
 
 1. `uvicorn app:app` imports the FastAPI application, configuration, and graphs. The `startup_event()` hook calls `Services.storage.init_db()` to create tables and indexes when needed.
-2. `create_session()` validates the request, generates a UUID and UTC creation timestamp, and calls `state.create_initial_state()`.
+2. `create_session()` validates the request. When `lookup_user_details` is enabled, it saves the fetched name and supported career fields in the session profile. It then generates a UUID and UTC creation timestamp and calls `state.create_initial_state()`.
 3. The handler uses the first name in the greeting if available, appends that greeting to `chat_history`, and calls `save_session(state, status="active")`.
 4. `make_api_response()` returns the greeting and initial state with `workflow_stage="identify"`, `open_button=false`, and zero question progress. This endpoint requires no Gemini call.
 
@@ -102,7 +102,7 @@ flowchart TD
 2. Inside the lock the handler reloads the row and repeats those checks. It returns `409` if `workflow_stage` is `ready_to_summarize` or `open_button` is true.
 3. It deep-copies the stored state, merges profile updates, sets `latest_user_message`, appends the user message to `chat_history`, and clears `executed_nodes` and the previous `response`.
 4. `chat_graph.ainvoke()` runs identification, discovery, or both as directed by the routing functions. Each node uses `start_node()` to record execution and `node_result()` to return its state updates.
-5. If the graph produced a reply, `add_name_to_first_personal_reply()` can add the user's first name when it is absent from previous assistant messages and the current reply. The handler appends the final reply to `chat_history`.
+5. The handler checks that the reply has at most two sentences of eight words each and uses a short fallback if needed. `add_name_to_first_personal_reply()` can add the first name if the resulting reply still fits. The handler appends the final reply to `chat_history`.
 6. `save_session(result, status="active")` persists the turn, and `make_api_response()` returns the current reply and progress. A failed graph invocation leaves the previous saved turn in place.
 
 #### Identification and confirmation
@@ -113,7 +113,7 @@ flowchart TD
 
 | Case | Code and result |
 | --- | --- |
-| New career plan | `create_career_question_plan()` sends the 25-question bank to Gemini. `select_valid_career_questions()` keeps unique valid IDs in model order, caps the list at 10, and fills to at least 5 using `CAREER_FALLBACK_ORDER`. The state stores both IDs and question text. |
+| New career plan | `create_career_question_plan()` uses the profile to acknowledge a relevant fact and choose five questions about missing information. If fewer than five bank questions apply, the model writes replacements. The state stores the IDs and question text. |
 | New relationship plan | `create_other_question_plan()` asks Gemini for 3–5 tailored questions, caps nonblank entries at 5, and uses relationship fallback questions to fill a short list toward 3. The ID array is empty. |
 | Existing career plan without IDs | `more_insights_node()` rebuilds the plan, resets `counter_answers`, and asks the first question of the new plan. The prior conversation remains in `chat_history`. |
 | First turn in discovery | `more_insights_node()` saves the plan and returns a short opening with the first question. This turn records zero answers. |
@@ -126,8 +126,8 @@ flowchart TD
 1. `summarize()` loads and checks the session, acquires its lock, and reloads the stored row. It requires both `open_button=true` and `workflow_stage="ready_to_summarize"`.
 2. The handler deep-copies the state, clears `executed_nodes`, and calls `summary_graph.ainvoke()`.
 3. `summarize_conversation_node()` sends the profile, original concern, category, question/answer pairs, and recent conversation to Gemini with the `ConversationSummary` schema.
-4. The node converts the model output to a dictionary and calls `format_summary()` for the three Markdown sections. It appends the rendered reply to the history and writes the completed record with `save_consultation()`.
-5. The node returns `summary_saved=true`, `workflow_stage="completed"`, and `open_button=false`. The handler persists the session with `save_session(result, status="closed")`, then returns `session_closed=true` alongside the shared response.
+4. The node stores the structured result and appends the **Your Question** and **What We Understand** sections to `chat_history`.
+5. The handler saves a closed session for completed relationship consultations. Career consultations move to `workflow_stage="summarized"`, which enables the **Proceed** button.
 
 ```mermaid
 sequenceDiagram
@@ -203,7 +203,7 @@ Chat and summary serialize work for a session within one API process. Separate w
 | [`SystemPrompt.py`](SystemPrompt.py) | `SYSTEM_PROMPT` and the six node prompt constants listed above. |
 | [`Nodes/InitialQueryIdentification.py`](Nodes/InitialQueryIdentification.py) | `initial_query_identification_node()`, `CATEGORY_LABELS`. |
 | [`Nodes/MoreInsights.py`](Nodes/MoreInsights.py) | `more_insights_node()`, `create_career_question_plan()`, `create_other_question_plan()`, `select_valid_career_questions()`, `join_acknowledgement()`, `FALLBACK_QUESTIONS`. |
-| [`Nodes/SummarizeConversation.py`](Nodes/SummarizeConversation.py) | `summarize_conversation_node()`, `format_summary()`. |
+| [`Nodes/SummarizeConversation.py`](Nodes/SummarizeConversation.py) | `summarize_conversation_node()` creates the structured summary and its chat reply. |
 | [`Nodes/common.py`](Nodes/common.py) | `build_dynamic_system_prompt()`, `ask_gemini()`, `format_history()`, `start_node()`, `node_result()`. |
 | [`Nodes/schemas.py`](Nodes/schemas.py) | `Category` type alias and the six Pydantic output classes listed above. |
 | [`Nodes/career_question_bank.py`](Nodes/career_question_bank.py) | `format_career_question_bank()`, `CAREER_QUESTION_BANK`, `CAREER_QUESTION_BY_ID`, `CAREER_FALLBACK_ORDER`. |

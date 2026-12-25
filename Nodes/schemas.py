@@ -1,16 +1,23 @@
 """Structured response schemas for the chatbot's LLM calls."""
 
-from typing import Literal
+import re
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
+
+from Orchestration.domains import Category
 
 
-Category = Literal["career", "relationship"]
+class ChatTaskOutput(BaseModel):
+    urgent_safety: bool = Field(
+        default=False,
+        description="The latest user message indicates immediate danger or imminent serious harm.",
+    )
 
 
-class InitialClassification(BaseModel):
+class InitialClassification(ChatTaskOutput):
     category: Literal[
-        "career", "relationship", "small_talk", "unclear", "out_of_scope"
+        Category, "profile_question", "small_talk", "unclear", "out_of_scope"
     ]
     acknowledgement: str = Field(
         description="A specific, brief acknowledgement of the user's actual concern."
@@ -29,9 +36,9 @@ class InitialClassification(BaseModel):
     )
 
 
-class CategoryConfirmation(BaseModel):
+class CategoryConfirmation(ChatTaskOutput):
     decision: Literal[
-        "confirm", "correct", "unclear", "small_talk", "out_of_scope"
+        "confirm", "correct", "profile_question", "unclear", "small_talk", "out_of_scope"
     ]
     corrected_category: Category | None = None
     response: str = Field(
@@ -39,19 +46,19 @@ class CategoryConfirmation(BaseModel):
     )
 
 
-class CareerQuestionSelection(BaseModel):
+class CareerQuestionSelection(ChatTaskOutput):
     opening_message: str = Field(
         description="One short, warm transition into the selected career questions."
     )
     question_ids: list[int] = Field(
         description=(
-            "Select exactly 5 unique question IDs from the supplied 25-question bank. "
+            "Select up to 5 unique applicable IDs from the supplied 25-question bank. "
             "Order them from most useful to least useful. Never invent IDs."
         )
     )
 
 
-class InsightQuestionSet(BaseModel):
+class InsightQuestionSet(ChatTaskOutput):
     opening_message: str = Field(
         description="One short, natural transition into the discovery questions."
     )
@@ -60,9 +67,9 @@ class InsightQuestionSet(BaseModel):
     )
 
 
-class TopicIntent(BaseModel):
+class TopicIntent(ChatTaskOutput):
     intent: Literal[
-        "answer_current", "small_talk", "new_personal_topic", "out_of_scope", "unclear"
+        "answer_current", "profile_question", "small_talk", "new_personal_topic", "out_of_scope", "unclear"
     ]
     acknowledgement: str = Field(
         description="One specific sentence acknowledging a relevant answer; otherwise empty."
@@ -72,7 +79,83 @@ class TopicIntent(BaseModel):
     )
 
 
+_SENTENCE_END = re.compile(r"\.+(?=[\"'”’)]*(?:\s|$))|[!?。！？।॥]+")
+_MARKDOWN_BLOCK = re.compile(r"(?:[-+*]|\d+[.)])\s|[#>\x60]|(?:-{3,}|\*{3,}|_{3,})$")
+
+
+def _validate_final_text(text: str, max_words: int, max_sentences: int) -> str:
+    if len(text.splitlines()) != 1 or _MARKDOWN_BLOCK.match(text):
+        raise ValueError("Use one plain-text line without a heading or list marker.")
+    if len(text.split()) > max_words:
+        raise ValueError(f"Use at most {max_words} words.")
+
+    parts = [part.strip(" \t\"'“”‘’()") for part in _SENTENCE_END.split(text)]
+    sentences = [part for part in parts if part]
+    if not 1 <= len(sentences) <= max_sentences:
+        raise ValueError(f"Use at most {max_sentences} short sentences.")
+    if any(len(sentence.split()) > 20 or len(sentence) > 140 for sentence in sentences):
+        raise ValueError("Keep each sentence within 20 words and 140 characters.")
+    return text
+
+
+def _validate_summary_text(text: str) -> str:
+    if len(text.splitlines()) != 1 or _MARKDOWN_BLOCK.match(text):
+        raise ValueError("Use one plain-text paragraph without a heading or list marker.")
+    return text
+
+
+SummaryText = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1),
+    AfterValidator(_validate_summary_text),
+]
+GuidanceCard = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=240),
+    AfterValidator(lambda text: _validate_final_text(text, 36, 2)),
+]
+
+
 class ConversationSummary(BaseModel):
-    your_question: str
-    what_we_understand: list[str]
-    possible_underlying_factors: list[str]
+    your_question: SummaryText = Field(description="The user's main question or concern and its context.")
+    what_we_understand: list[SummaryText] = Field(
+        min_length=1, description="Distinct takeaways grounded in the conversation and relevant profile facts."
+    )
+
+
+class GuidanceSections(BaseModel):
+    overall_guidance: GuidanceCard = Field(description="Connect the guidance to the user's goal.")
+    career_outlook: GuidanceCard = Field(
+        description="Describe an engine-suggested option or the limits of the outlook."
+    )
+    what_you_need: GuidanceCard = Field(description="Name a relevant skill or preparation step to check.")
+    action_steps: GuidanceCard = Field(description="Give one or two practical actions the user can take soon.")
+
+
+class CareerPlan(CareerQuestionSelection):
+    excluded_question_ids: list[int] = Field(
+        default_factory=list,
+        description="Bank IDs whose questions are already answered or do not apply.",
+    )
+
+
+class ReplacementCareerQuestions(ChatTaskOutput):
+    questions: list[str] = Field(description="New career questions about missing information.")
+
+
+class DomainPlan(InsightQuestionSet):
+    excluded_fallback_numbers: list[int] = Field(
+        default_factory=list,
+        description="Numbers of fallback questions that are already answered or irrelevant.",
+    )
+
+
+class InsightTurn(TopicIntent):
+    also_answered: list[int] = Field(
+        default_factory=list,
+        description="Numbers of upcoming questions fully answered in the latest message.",
+    )
+
+
+class FollowUpReply(ChatTaskOutput):
+    reply: str = Field(min_length=1)

@@ -21,14 +21,14 @@ export default function CareerGuidance({ guidance, busy, closed, error, onReturn
           <section className="guidance-card" key={key}>
             <h3>{title}</h3>
             <Markdown>{sections[key]}</Markdown>
-            {key === 'overall_guidance' && (
+            {key === 'overall_guidance' && engine && (
               <div className="engine-details">
                 <p>{engine.headline}</p>
                 <p>Engine confidence: {engine.confidence.level}</p>
                 {!!engine.warnings.length && <ul>{engine.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>}
               </div>
             )}
-            {key === 'career_outlook' && (
+            {key === 'career_outlook' && engine && (
               <div className="engine-details">
                 {!!engine.answer.top_professions.length && <>
                   <h4>Suggested roles · engine estimates</h4>

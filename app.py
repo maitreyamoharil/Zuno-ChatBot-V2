@@ -14,11 +14,21 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from config import ALLOWED_ORIGINS, GEMINI_API_KEY, GEMINI_MODEL, LLM_MODEL, LLM_PROVIDER
 from graph import chat_graph, summary_graph
+from Nodes.chat_reply import (
+    MAX_FOLLOW_UP_WORDS,
+    MAX_SENTENCE_WORDS,
+    REPLY_FALLBACK,
+    chat_reply,
+    short_sentence,
+    valid_chat_reply,
+)
 from Services.career_gateway import CareerGatewayError, fetch_user
-from Services.career_guidance import answer_follow_up, generate_guidance
+from Services.career_guidance import answer_follow_up
+from Orchestration.core import URGENT_SAFETY_REPLY, UrgentSafetyTurn, generate_guidance
+from Orchestration.domains import DOMAINS
 from Services.llm import LLMError, configuration_issue
 from Services.storage import init_db, load_session, save_session
-from state import create_initial_state
+from state import create_initial_state, normalize_career_profile
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("zuno-api")
@@ -85,6 +95,11 @@ def make_api_response(state: dict) -> dict:
     """Expose workflow progress and enough profile metadata to debug data flow."""
     questions = state.get("counter_questions", [])
     answers = state.get("counter_answers", [])
+    stage = state.get("workflow_stage")
+    domain = DOMAINS.get(state.get("identified_category"))
+    guidance_coming_soon = bool(
+        stage == "completed" and state.get("summary_saved") and domain and not domain.guidance_engine
+    )
     return {
         "user_id": state["user_id"],
         "session_id": state["session_id"],
@@ -95,7 +110,7 @@ def make_api_response(state: dict) -> dict:
         "node_status": state.get("node_status"),
         "executed_nodes": state.get("executed_nodes", []),
         "message": state.get("response", ""),
-        "workflow_stage": state.get("workflow_stage"),
+        "workflow_stage": stage,
         "category": state.get("identified_category"),
         "category_locked": state.get("category_locked", False),
         "open_button": state.get("open_button", False),
@@ -106,7 +121,8 @@ def make_api_response(state: dict) -> dict:
         },
         "summary": state.get("summary") or None,
         "summary_saved": state.get("summary_saved", False),
-        "proceed_available": state.get("workflow_stage") == "summarized",
+        "proceed_available": stage == "summarized" or guidance_coming_soon,
+        "guidance_coming_soon": guidance_coming_soon,
     }
 
 
@@ -119,7 +135,9 @@ def session_snapshot(state: dict, status: str) -> dict:
     }
 
 
-def add_name_to_first_personal_reply(state: dict, response: str) -> str:
+def add_name_to_first_personal_reply(
+    state: dict, response: str, *, max_question_words: int = MAX_SENTENCE_WORDS
+) -> str:
     """Use the name once if it arrived after the session's initial greeting."""
     full_name = str(state.get("user_name") or "").strip()
     if not full_name or not response.strip():
@@ -141,12 +159,15 @@ def add_name_to_first_personal_reply(state: dict, response: str) -> str:
     if re.search(name_pattern, text_to_check, flags=re.IGNORECASE):
         return response
 
-    response = response.strip()
+    body = response.strip()
     # Keep first-person openings grammatically correct: "Aarav, I'm glad..."
     first_person_openings = ("I ", "I'm", "I've", "I'll", "I'd")
-    if not response.startswith(first_person_openings) and response[0].isupper():
-        response = response[0].lower() + response[1:]
-    return f"{first_name}, {response}"
+    if not body.startswith(first_person_openings) and body[0].isupper():
+        body = body[0].lower() + body[1:]
+    personalized = f"{first_name}, {body}"
+    if valid_chat_reply(personalized, max_question_words=max_question_words):
+        return personalized
+    return response
 
 
 async def get_session_lock(session_id: str) -> asyncio.Lock:
@@ -209,7 +230,9 @@ async def create_session(request: SessionCreateRequest):
             profile = await fetch_user(user_id)
         except CareerGatewayError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
-        user_details["career_profile"] = profile.model_dump(exclude={"user_id"}, exclude_none=True)
+        career_profile = normalize_career_profile(profile.model_dump(exclude={"user_id"}))
+        user_details["career_profile"] = career_profile
+        user_name = user_name or career_profile.get("name", "")
     session_id = str(uuid4())
     created_at = datetime.now(timezone.utc).isoformat()
 
@@ -222,9 +245,9 @@ async def create_session(request: SessionCreateRequest):
     )
 
     first_name = user_name.split()[0] if user_name else ""
-    greeting = (
-        f"Hi {first_name}, I'm ZUNO. " if first_name else "Hi, I'm ZUNO. "
-    ) + "Think of this as a space to talk something through. What's been on your mind lately?"
+    invitation = "What would you like to talk about today?"
+    introduction = short_sentence(f"I'm ZUNO, here to talk things through, {first_name}.") if first_name else ""
+    greeting = chat_reply(introduction or "I'm ZUNO, here to talk things through.", invitation)
 
     state["chat_history"].append({"role": "assistant", "content": greeting})
     state["response"] = greeting
@@ -281,6 +304,9 @@ async def chat(request: ChatRequest):
                 result = working_state
             else:
                 result = await chat_graph.ainvoke(working_state)
+        except UrgentSafetyTurn:
+            working_state["response"] = URGENT_SAFETY_REPLY
+            result = working_state
         except LLMError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
         except Exception as exc:
@@ -295,9 +321,17 @@ async def chat(request: ChatRequest):
 
         assistant_message = result.get("response", "")
         if assistant_message:
+            max_question_words = (
+                MAX_FOLLOW_UP_WORDS if result.get("workflow_stage") in {"insights", "follow_up"}
+                else MAX_SENTENCE_WORDS
+            )
+            if not valid_chat_reply(assistant_message, max_question_words=max_question_words):
+                assistant_message = REPLY_FALLBACK
             # If the name was supplied on /api/chat instead of /api/sessions,
             # make sure the first suitable assistant reply still feels personal.
-            assistant_message = add_name_to_first_personal_reply(result, assistant_message)
+            assistant_message = add_name_to_first_personal_reply(
+                result, assistant_message, max_question_words=max_question_words
+            )
             result["response"] = assistant_message
             result.setdefault("chat_history", []).append(
                 {"role": "assistant", "content": assistant_message}
@@ -310,7 +344,7 @@ async def chat(request: ChatRequest):
 
 @app.post("/api/summarize")
 async def summarize(request: SessionRequest):
-    """Save the summary and offer career guidance when applicable."""
+    """Save the summary and expose the domain's next step."""
     session_id = request.session_id.strip()
     user_id = request.user_id.strip()
     get_session_or_error(session_id, user_id)
@@ -349,13 +383,9 @@ async def summarize(request: SessionRequest):
                 ),
             ) from exc
 
-        if result.get("identified_category") == "career":
+        domain = DOMAINS.get(result.get("identified_category"))
+        if domain and domain.guidance_engine:
             result["workflow_stage"] = "summarized"
-            result["response"] += (
-                "\n\nSelect **Proceed** for your **Overall Guidance**, **Career Outlook**, "
-                "**What You Need**, and **Action Steps**."
-            )
-            result["chat_history"][-1]["content"] = result["response"]
             status = "active"
         else:
             status = "closed"
@@ -376,7 +406,7 @@ async def career_guidance(request: SessionRequest):
         state, status = get_session_or_error(request.session_id, request.user_id)
         if state.get("guidance"):
             return session_snapshot(state, status)
-        if state.get("workflow_stage") != "summarized":
+        if state.get("workflow_stage") != "summarized" or state.get("identified_category") != "career":
             raise HTTPException(409, "Complete the career summary before proceeding.")
         try:
             state["guidance"] = await generate_guidance(state)
@@ -397,7 +427,7 @@ async def resume_chat(session_id: str, request: UserRequest):
         state, status = get_session_or_error(session_id, request.user_id)
         if not state.get("guidance"):
             raise HTTPException(409, "Generate career guidance before returning to chat.")
-        prompt = "What would you like to follow up on?"
+        prompt = "What would you like to revisit?"
         message = {"role": "assistant", "content": prompt}
         if not state["chat_history"] or state["chat_history"][-1] != message:
             state["chat_history"].append(message)

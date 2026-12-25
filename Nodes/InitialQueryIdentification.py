@@ -1,14 +1,21 @@
 """Node 1: identify the main concern and explicitly lock its category."""
 
-from Nodes.common import ask_llm, node_result, start_node
-from Nodes.schemas import InitialClassification, CategoryConfirmation
-from SystemPrompt import INITIAL_QUERY_NODE_PROMPT, CATEGORY_CONFIRMATION_PROMPT
+from Nodes.chat_reply import REPLY_FALLBACK, chat_reply, short_sentence
+from Nodes.common import node_result, start_node
+from Orchestration.core import run_task
+from Orchestration.domains import DOMAINS
+
+PERSONAL_INVITATION = "What would you like to talk about today?"
+BOUNDARY = "I can help you think through personal concerns."
 
 
-CATEGORY_LABELS = {
-    "career": "Career",
-    "relationship": "Relationships",
-}
+def confirmation_question(category: str | None) -> str:
+    domain = DOMAINS.get(category)
+    if domain:
+        if " " in domain.label:
+            return f"Shall we focus on {domain.label.lower()}?"
+        return f"Shall we make {domain.label.lower()} our focus for today?"
+    return "What would you like to focus on?"
 
 
 async def initial_query_identification_node(state: dict) -> dict:
@@ -19,96 +26,56 @@ async def initial_query_identification_node(state: dict) -> dict:
     # A category has already been proposed; we are waiting for confirmation/correction.
     if state.get("workflow_stage") == "confirm_category":
         proposed_category = state.get("identified_category")
-        context = f"""
-Proposed topic: {proposed_category}
-Latest user message: {latest_message}
-Conversation so far:
-{state.get('chat_history', [])}
-
-Determine whether the user confirmed the proposed topic, corrected it, made small talk,
-asked something unrelated, or gave an unclear response. Do not infer confirmation from
-an ambiguous 'no' or unrelated statement.
-"""
-        result = await ask_llm(
-            CategoryConfirmation,
-            CATEGORY_CONFIRMATION_PROMPT,
-            context,
-            state=state,
-        )
+        result = await run_task("confirm_category", state)
 
         if result.decision == "confirm":
             return node_result(
                 state,
                 node_name,
-                result.response or "Great. Let's focus on this and work through it step by step.",
+                chat_reply(short_sentence(result.response), "We can start with what matters most."),
                 category_locked=True,
                 workflow_stage="insights",
             )
+
+        if result.decision == "profile_question":
+            return node_result(state, node_name, short_sentence(result.response) or REPLY_FALLBACK)
 
         if result.decision == "correct" and result.corrected_category:
             corrected = result.corrected_category
             return node_result(
                 state,
                 node_name,
-                result.response
-                or f"Thanks for clarifying. Shall we make {CATEGORY_LABELS[corrected]} the focus of this conversation?",
+                chat_reply(short_sentence(result.response), confirmation_question(corrected)),
                 identified_category=corrected,
+                initial_query=latest_message if corrected != proposed_category else state.get("initial_query"),
                 category_locked=False,
                 workflow_stage="confirm_category",
             )
 
-        if result.decision == "small_talk":
-            response = result.response.strip() or "I'm here and ready to help."
-            category_label = CATEGORY_LABELS.get(proposed_category, proposed_category)
-            response += (
-                f" Just to make sure we're focused on the right thing, "
-                f"shall we make {category_label} the focus of this conversation?"
+        if result.decision in {"small_talk", "out_of_scope"}:
+            fallback = "I am here to talk things through." if result.decision == "small_talk" else BOUNDARY
+            response = chat_reply(
+                short_sentence(result.response) or fallback, confirmation_question(proposed_category)
             )
-            return node_result(state, node_name, response)
-
-        if result.decision == "out_of_scope":
-            response = result.response.strip() or (
-                "I want to keep our conversation centred on what you're working through."
-            )
-            category_label = CATEGORY_LABELS.get(proposed_category, proposed_category)
-            response += f" Shall we continue with {category_label} as the focus?"
             return node_result(state, node_name, response)
 
         # An ambiguous answer (including a plain "no") must not lock the topic.
-        response = result.response.strip() or (
-            "No problem. What would you prefer to focus on instead: your career or your relationships?"
+        response = chat_reply(
+            "We can choose a different topic together.",
+            short_sentence(result.response, question=True) or PERSONAL_INVITATION,
         )
         return node_result(state, node_name, response)
 
     # First message: identify a likely category, but do not lock it yet.
-    context = f"""
-Latest user message: {latest_message}
-Conversation so far:
-{state.get('chat_history', [])}
+    result = await run_task("identify_intent", state)
 
-Identify the main personal concern, if one is present. If it is clearly about career or
-relationships, acknowledge the underlying concern and propose a category for confirmation.
-Do not ask a deeper discovery question yet.
-"""
-    result = await ask_llm(
-        InitialClassification,
-        INITIAL_QUERY_NODE_PROMPT,
-        context,
-        state=state,
-    )
-
-    if result.category in CATEGORY_LABELS:
+    if result.category in DOMAINS:
         category = result.category
-        acknowledgement = result.acknowledgement.strip()
-        confirmation = result.confirmation_question.strip()
-
-        if not confirmation:
-            confirmation = (
-                f"From what you've shared, the main concern seems to centre on your "
-                f"{category}. Shall we make {CATEGORY_LABELS[category]} the focus of this conversation?"
-            )
-
-        response = " ".join(part for part in [acknowledgement, confirmation] if part)
+        response = chat_reply(
+            short_sentence(result.acknowledgement),
+            short_sentence(result.confirmation_question, question=True)
+            or confirmation_question(category),
+        )
         return node_result(
             state,
             node_name,
@@ -119,21 +86,26 @@ Do not ask a deeper discovery question yet.
             workflow_stage="confirm_category",
         )
 
+    if result.category == "profile_question":
+        return node_result(state, node_name, short_sentence(result.acknowledgement) or REPLY_FALLBACK)
+
     if result.category == "small_talk":
-        response = result.small_talk_reply.strip() or "I'm here and ready to help."
-        response += " What's been on your mind lately?"
+        response = chat_reply(
+            short_sentence(result.small_talk_reply) or "I am here to talk things through.",
+            PERSONAL_INVITATION,
+        )
         return node_result(state, node_name, response, workflow_stage="identify")
 
     if result.category == "unclear":
-        acknowledgement = result.acknowledgement.strip()
-        question = result.clarification_question.strip() or (
-            "Could you tell me a little more about what's been happening?"
+        response = chat_reply(
+            short_sentence(result.acknowledgement),
+            short_sentence(result.clarification_question, question=True)
+            or "Could you tell me a little more?",
         )
-        response = " ".join(part for part in [acknowledgement, question] if part)
         return node_result(state, node_name, response, workflow_stage="identify")
 
-    response = result.boundary_message.strip() or (
-        "I'm here to help you think through a personal situation or decision. "
-        "What's been on your mind lately?"
+    response = chat_reply(
+        short_sentence(result.boundary_message) or BOUNDARY,
+        PERSONAL_INVITATION,
     )
     return node_result(state, node_name, response, workflow_stage="identify")
