@@ -10,6 +10,7 @@ import CareerGuidance from './CareerGuidance'
 const chatStorageKey = 'zuno.active-chat'
 const sessionPointerKey = 'zuno.session-pointer'
 const guidanceHash = '#career-guidance'
+const comingSoonHash = '#guidance-coming-soon'
 
 function readSavedChat() {
   try {
@@ -45,7 +46,11 @@ export default function App() {
   const [phase, setPhase] = useState(savedChat.phase ?? 'chat')
   const [lookupUser, setLookupUser] = useState(savedChat.lookupUser ?? false)
   const [guidance, setGuidance] = useState(savedChat.guidance ?? null)
-  const [view, setView] = useState(location.hash === guidanceHash ? 'guidance' : 'chat')
+  const [comingSoon, setComingSoon] = useState(savedChat.comingSoon ?? false)
+  const [view, setView] = useState(() => {
+    if (savedChat.session && location.hash === comingSoonHash) return 'comingSoon'
+    return location.hash === guidanceHash ? 'guidance' : 'chat'
+  })
   const [pending, setPending] = useState(savedChat.session ? { type: 'restore' } : null)
   const [error, setError] = useState('')
   const [health, setHealth] = useState('')
@@ -56,18 +61,21 @@ export default function App() {
   const transcriptEnd = useRef(null)
   const busy = pending !== null
   const profileLocked = Boolean(session) || busy
+  const showComingSoon = comingSoon && view === 'comingSoon'
+  const showProceed = phase === 'proceed' && !showComingSoon
 
   function showView(nextView) {
     setView(nextView)
-    const hash = nextView === 'guidance' ? guidanceHash : ''
+    const hash = nextView === 'guidance' ? guidanceHash : nextView === 'comingSoon' ? comingSoonHash : ''
     history.replaceState(null, '', `${location.pathname}${location.search}${hash}`)
   }
 
   function applySnapshot(reply) {
     setMessages(reply.chat_history.map(({ role, content }) => ({ role, text: content })))
     setGuidance(reply.guidance)
-    if (reply.session_closed) setPhase('closed')
-    else if (reply.proceed_available) setPhase('proceed')
+    setComingSoon(Boolean(reply.guidance_coming_soon))
+    if (reply.proceed_available) setPhase('proceed')
+    else if (reply.session_closed) setPhase('closed')
     else if (reply.workflow_stage === 'guidance_ready') setPhase('guidance')
     else if (reply.open_button && reply.workflow_stage === 'ready_to_summarize') setPhase('ready')
     else setPhase('chat')
@@ -95,7 +103,7 @@ export default function App() {
       .then((reply) => {
         if (controller.signal.aborted) return
         applySnapshot(reply)
-        setUserName(reply.user_name)
+        if (!savedChat.lookupUser) setUserName(reply.user_name)
       })
       .catch((error) => {
         if (!controller.signal.aborted) setError(error.message)
@@ -110,7 +118,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      sessionStorage.setItem(chatStorageKey, JSON.stringify({ userId, userName, session, messages, phase, lookupUser, guidance }))
+      sessionStorage.setItem(chatStorageKey, JSON.stringify({ userId, userName, session, messages, phase, lookupUser, guidance, comingSoon }))
       if (session && phase !== 'closed') localStorage.setItem(sessionPointerKey, JSON.stringify({ userId, userName, session, lookupUser }))
       else if (JSON.parse(localStorage.getItem(sessionPointerKey))?.session?.session_id === session?.session_id) {
         localStorage.removeItem(sessionPointerKey)
@@ -118,11 +126,11 @@ export default function App() {
     } catch {
       // The in-memory chat still works when browser storage is unavailable.
     }
-  }, [userId, userName, session, messages, phase, lookupUser, guidance])
+  }, [userId, userName, session, messages, phase, lookupUser, guidance, comingSoon])
 
   useEffect(() => {
     if (messages.length || pending) transcriptEnd.current?.scrollIntoView({ block: 'end' })
-  }, [messages, pending])
+  }, [messages, pending, showComingSoon])
 
   function newChat() {
     if (inFlight.current) return
@@ -137,6 +145,7 @@ export default function App() {
     setDraft('')
     setPhase('chat')
     setGuidance(null)
+    setComingSoon(false)
     showView('chat')
     setError('')
     requestAnimationFrame(() => (userId.trim() ? composer : userIdInput).current?.focus())
@@ -148,8 +157,8 @@ export default function App() {
     if (!message || inFlight.current || phase !== 'chat') return
 
     const profile = { user_id: userId.trim(), user_name: userName.trim() }
-    if (!profile.user_id || !profile.user_name) {
-      setError('Enter your user ID and name to start chatting.')
+    if (!profile.user_id || (!session && !lookupUser && !profile.user_name)) {
+      setError(lookupUser ? 'Enter your user ID to start chatting.' : 'Enter your user ID and name to start chatting.')
       const missingInput = profile.user_id ? userNameInput : userIdInput
       missingInput.current?.focus()
       return
@@ -213,7 +222,9 @@ export default function App() {
   }
 
   function proceed() {
-    if (phase === 'proceed') sessionAction('guidance', '/api/career-guidance', session, 'guidance')
+    if (!showProceed || inFlight.current) return
+    if (comingSoon) showView('comingSoon')
+    else sessionAction('guidance', '/api/career-guidance', session, 'guidance')
   }
 
   function finishGuidance(action) {
@@ -231,7 +242,7 @@ export default function App() {
   const placeholder = {
     chat: 'Message ZUNO…',
     ready: 'Your conversation is ready to summarize.',
-    proceed: 'Select Proceed to get your career guidance.',
+    proceed: showComingSoon ? 'Your summary is saved.' : 'Select Proceed to continue.',
     guidance: 'Open your guidance to return to the chat.',
     closed: 'Start a new chat to continue.',
   }[phase]
@@ -256,7 +267,7 @@ export default function App() {
             </label>
             <label>
               <span>Name</span>
-              <Input ref={userNameInput} required maxLength={120} value={userName} onChange={(event) => setUserName(event.target.value)} placeholder="Your name" autoComplete="name" readOnly={profileLocked} />
+              <Input ref={userNameInput} required={!lookupUser} maxLength={120} value={userName} onChange={(event) => setUserName(event.target.value)} placeholder={lookupUser ? 'Optional with lookup' : 'Your name'} autoComplete="name" readOnly={profileLocked} />
             </label>
             <label className="profile-lookup">
               <input type="checkbox" checked={lookupUser} onChange={(event) => setLookupUser(event.target.checked)} disabled={profileLocked} />
@@ -282,13 +293,16 @@ export default function App() {
               <ol aria-live="polite" aria-label="Messages">
                 {messages.map(({ role, text }, index) => (
                   <Message key={index} role={role} text={text} action={
-                    phase === 'proceed' && role === 'assistant' && index === messages.length - 1
+                    showProceed && role === 'assistant' && index === messages.length - 1
                       ? <Button variant="outline" disabled={busy} onClick={proceed}>Proceed</Button>
                       : null
                   } />
                 ))}
                 {pending?.type === 'chat' && <Message role="user" text={pending.message} />}
               </ol>
+              {showComingSoon && (
+                <p className="reply-notice" role="status"><strong>Coming soon</strong> · Guidance for this category is on the way.</p>
+              )}
               {pending && (
                 <p className="pending" role="status">
                   <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />
@@ -318,9 +332,9 @@ export default function App() {
             <div className="composer-actions">
               {guidance ? (
                 <Button variant="outline" onClick={() => showView('guidance')} disabled={busy}><FileText /> View guidance</Button>
-              ) : phase === 'proceed' ? (
+              ) : showProceed ? (
                 <Button onClick={proceed} disabled={busy}>Proceed</Button>
-              ) : (
+              ) : !showComingSoon && (
                 <Button variant="outline" onClick={() => sessionAction('summary', '/api/summarize', session)} disabled={phase !== 'ready' || busy} className="summary-button">
                   <FileText /> Summarize now
                 </Button>

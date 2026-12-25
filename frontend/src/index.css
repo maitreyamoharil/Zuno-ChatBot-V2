@@ -221,6 +221,7 @@ button:not(:disabled) { cursor: pointer; }
 .summary-button:not(:disabled) { color: var(--accent-foreground); background: var(--accent); }
 .summary-button:not(:disabled):hover { background: #efd7cb; }
 .composer-hint { margin-top: 0.55rem; color: var(--muted-foreground); font-size: 0.75rem; text-align: center; }
+.reply-notice { margin-top: 1rem; padding: 0.75rem 1rem; border: 1px solid var(--border); border-radius: var(--radius); }
 .request-error { margin-bottom: 0.5rem; border: 1px solid #dfb3a7; border-radius: var(--radius); padding: 0.55rem 0.75rem; background: #fff0ec; color: #842b1d; font-size: 0.875rem; }
 
 @media (max-width: 35rem) {
