@@ -1,6 +1,11 @@
 # Optional public HTTPS ingress for a password-protected deployment.
 # Start with: docker compose -f compose.yaml -f compose.https.yaml up -d
 services:
+  # Remove the direct HTTP bindings in HTTPS mode so they cannot bypass Caddy.
+  backend:
+    ports: !reset []
+  frontend:
+    ports: !reset []
   caddy:
     image: caddy:2-alpine
     environment:

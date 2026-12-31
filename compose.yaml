@@ -12,8 +12,9 @@ services:
       DATABASE_FILE: /data/zuno.db
     volumes:
       - zuno_data:/data
-    expose:
-      - "8000"
+    ports:
+      # Direct VM access for trusted external test clients.
+      - "0.0.0.0:8000:8000"
     init: true
     restart: unless-stopped
     stop_grace_period: 120s
@@ -36,8 +37,8 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
     ports:
-      # Private by default; use the SSH tunnel or the HTTPS overlay.
-      - "127.0.0.1:${ZUNO_HTTP_PORT:-8080}:80"
+      # Publish the frontend on the VM; restrict access in the cloud firewall.
+      - "0.0.0.0:${ZUNO_HTTP_PORT:-8080}:80"
     depends_on:
       backend:
         condition: service_healthy

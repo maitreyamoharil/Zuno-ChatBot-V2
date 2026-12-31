@@ -12,11 +12,13 @@ and SSH key authentication. The LLM and Career Engine are external services;
 this VM does not need a GPU. Allow outbound access to the configured services,
 Docker image registries, Python package index and npm registry.
 
-For private testing, allow inbound TCP 22 from your IP only. If enabling public
-HTTPS, also allow TCP 80 and 443. Do not expose backend port 8000, development
-port 3000 or the private frontend port 8080 to the Internet. Docker-published
-ports can bypass UFW rules, so enforce these boundaries in your cloud firewall
-as well as on the host.
+For direct VM testing, allow inbound TCP 22, 8000 (backend) and 8080 (frontend)
+from your trusted public IP only. If enabling public HTTPS, allow TCP 80 and
+443 and close direct access to 8000 and 8080. Do not expose the Vite development
+port 3000. Docker-published ports can bypass UFW rules, so enforce these
+boundaries in your cloud firewall as well as on the host. Direct HTTP access
+is unencrypted and the application lacks individual user authentication; do not
+use it for unrestricted access or real user data.
 
 ## 2. Install Docker Engine and Compose (fresh Ubuntu VM)
 
@@ -128,13 +130,21 @@ The backend uses Python 3.14, runs as an unprivileged container user with one
 Uvicorn worker, and initializes SQLite automatically. One worker is intentional
 because the current session locks are process-local. The frontend is built with
 Node 24 and served by Nginx. Both containers use a Compose network, healthchecks,
-log rotation and automatic restart policies. The backend port is not published.
+log rotation and automatic restart policies. The base Compose configuration
+publishes the backend on TCP 8000 and the frontend on TCP 8080 (or the port set
+by `ZUNO_HTTP_PORT`) on the VM's network interfaces.
 
 The frontend uses same-origin `/api/` and `/health` requests. No frontend API
 hostname or Vite development server is necessary. The health endpoint verifies
 local startup/provider configuration, not live LLM or gateway connectivity.
 
-Open a second local PowerShell terminal to create an SSH tunnel:
+With the cloud firewall restricted to your trusted client IP, access
+`http://VM_PUBLIC_IP:8080` for the frontend and `http://VM_PUBLIC_IP:8000/docs`
+for direct backend API documentation. Test the backend with
+`curl http://VM_PUBLIC_IP:8000/health` from outside the VM.
+
+Alternatively, keep the HTTP ports blocked by the cloud firewall and open a
+second local PowerShell terminal to create an encrypted SSH tunnel:
 
 ```powershell
 ssh -N -L 8080:127.0.0.1:8080 VM_USER@VM_PUBLIC_IP
@@ -149,9 +159,11 @@ confirmation, summarization and the required Career Engine guidance action.
 ## 6. Optional public HTTPS deployment
 
 The current app does not have full user authentication. Do not expose the
-unauthenticated application directly on a public IP. The HTTPS overlay adds
-shared password protection for private/staging access; real multi-user production
-still requires user authentication and authorization enforced by the backend.
+unauthenticated HTTP ports to unrestricted Internet traffic. The HTTPS overlay
+removes the direct frontend and backend host port bindings and adds shared
+password protection for private/staging access. Use an up-to-date Docker Compose
+plugin that supports `!reset` in overlay files. Real multi-user production still
+requires user authentication and authorization enforced by the backend.
 
 1. Create a DNS A record for a domain you control, e.g. `zuno.example.com`, pointing
    to the VM public IPv4 address. Configure an AAAA record only when the VM has
