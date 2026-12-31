@@ -28,7 +28,8 @@ from Orchestration.core import URGENT_SAFETY_REPLY, UrgentSafetyTurn, generate_g
 from Orchestration.domains import DOMAINS
 from Services.llm import LLMError, configuration_issue
 from Services.storage import init_db, load_session, save_session
-from state import create_initial_state, normalize_career_profile
+from state import (ADAPTIVE_CAREER_FLOW, MAX_DISCOVERY_QUESTIONS, create_initial_state,
+                   discovery_questions_asked, has_follow_up_question, normalize_career_profile)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("zuno-api")
@@ -86,9 +87,39 @@ class SessionRequest(UserRequest):
     session_id: str = Field(min_length=1, max_length=120)
 
 
+class CareerGuidanceRequest(SessionRequest):
+    model_config = ConfigDict(extra="forbid")
+
+
 @app.on_event("startup")
 async def startup_event():
     init_db()
+
+
+def adaptive_career(state: dict) -> bool:
+    return state.get("career_flow_version") == ADAPTIVE_CAREER_FLOW and state.get("identified_category") == "career"
+
+
+def can_summarize(state: dict) -> bool:
+    if state.get("response") == URGENT_SAFETY_REPLY:
+        return False
+    return bool(state.get("open_button") and state.get("workflow_stage") == "ready_to_summarize")
+
+
+def enforce_discovery_limit(previous: dict, result: dict, reply: str) -> str:
+    """Count actual questions, not answers. No sixth question can be displayed."""
+    if not result.get("category_locked") or reply == URGENT_SAFETY_REPLY:
+        return reply
+    if result.get("workflow_stage") not in {"career_discovery", "insights", "ready_to_summarize"}:
+        return reply
+    asked = discovery_questions_asked(previous) if previous.get("category_locked") and previous.get("identified_category") == result.get("identified_category") else 0
+    if asked >= MAX_DISCOVERY_QUESTIONS or result.get("workflow_stage") == "ready_to_summarize":
+        result.update(workflow_stage="ready_to_summarize", open_button=True, current_question="")
+        reply = "We have enough context now. Select Summarize Now to continue."
+    elif has_follow_up_question(reply):
+        asked += 1
+    result["discovery_questions_asked"] = min(asked, MAX_DISCOVERY_QUESTIONS)
+    return reply
 
 
 def make_api_response(state: dict) -> dict:
@@ -114,6 +145,9 @@ def make_api_response(state: dict) -> dict:
         "category": state.get("identified_category"),
         "category_locked": state.get("category_locked", False),
         "open_button": state.get("open_button", False),
+        "summary_available": can_summarize(state),
+        "discovery_questions_asked": min(discovery_questions_asked(state), MAX_DISCOVERY_QUESTIONS),
+        "discovery_question_limit": MAX_DISCOVERY_QUESTIONS,
         "question_progress": {
             "answered": len(answers),
             "total": len(questions),
@@ -123,6 +157,7 @@ def make_api_response(state: dict) -> dict:
         "summary_saved": state.get("summary_saved", False),
         "proceed_available": stage == "summarized" or guidance_coming_soon,
         "guidance_coming_soon": guidance_coming_soon,
+        "career_flow_version": state.get("career_flow_version", 1),
     }
 
 
@@ -203,6 +238,27 @@ def get_session_or_error(session_id: str, user_id: str, *, allow_closed: bool = 
             ),
         )
 
+    # Recover active sessions from the earlier challenge/optional-engine flow.
+    # Their old guidance did not contain the full engine results; regenerate it
+    # through the mandatory Proceed action, preserving any saved summary.
+    guidance = state.get("guidance") or {}
+    if status != "closed" and adaptive_career(state) and (
+        state.get("workflow_stage") == "challenge_ready" or "engine_used" in guidance
+    ):
+        summarized = bool(state.get("summary_saved") and state.get("summary"))
+        urgent = state.get("response") == URGENT_SAFETY_REPLY
+        state.update(guidance=None,
+                     workflow_stage="summarized" if summarized else ("career_discovery" if urgent else "ready_to_summarize"),
+                     open_button=not summarized and not urgent)
+
+    if (status != "closed" and state.get("category_locked")
+            and state.get("workflow_stage") in {"career_discovery", "insights"}
+            and state.get("response") != URGENT_SAFETY_REPLY
+            and discovery_questions_asked(state) > MAX_DISCOVERY_QUESTIONS):
+        # A previously looping consultation has already exceeded the cap. On
+        # restore, proceed directly to summary instead of asking for another reply.
+        state.update(workflow_stage="ready_to_summarize", open_button=True, current_question="")
+
     return state, status
 
 
@@ -269,7 +325,7 @@ async def chat(request: ChatRequest):
 
         stage = current_state.get("workflow_stage")
         if stage in {"summarized", "guidance_ready"}:
-            raise HTTPException(409, "Open career guidance and select Return to Chat to continue.")
+            raise HTTPException(409, "Open career guidance and select Revert back to chat to continue.")
 
         if (
             current_state.get("workflow_stage") == "ready_to_summarize"
@@ -284,6 +340,7 @@ async def chat(request: ChatRequest):
             )
 
         working_state = copy.deepcopy(current_state)
+        working_state["discovery_questions_asked"] = discovery_questions_asked(current_state)
         message = request.message.strip()
 
         # Allow the application to refresh profile details during the conversation.
@@ -306,6 +363,7 @@ async def chat(request: ChatRequest):
                 result = await chat_graph.ainvoke(working_state)
         except UrgentSafetyTurn:
             working_state["response"] = URGENT_SAFETY_REPLY
+            working_state["discovery_questions_asked"] = discovery_questions_asked(current_state)
             result = working_state
         except LLMError as exc:
             raise HTTPException(exc.status, str(exc)) from exc
@@ -327,11 +385,10 @@ async def chat(request: ChatRequest):
             )
             if not valid_chat_reply(assistant_message, max_question_words=max_question_words):
                 assistant_message = REPLY_FALLBACK
-            # If the name was supplied on /api/chat instead of /api/sessions,
-            # make sure the first suitable assistant reply still feels personal.
             assistant_message = add_name_to_first_personal_reply(
                 result, assistant_message, max_question_words=max_question_words
             )
+            assistant_message = enforce_discovery_limit(current_state, result, assistant_message)
             result["response"] = assistant_message
             result.setdefault("chat_history", []).append(
                 {"role": "assistant", "content": assistant_message}
@@ -354,10 +411,7 @@ async def summarize(request: SessionRequest):
         if current_state.get("summary_saved"):
             return session_snapshot(current_state, status)
 
-        if (
-            not current_state.get("open_button")
-            or current_state.get("workflow_stage") != "ready_to_summarize"
-        ):
+        if not can_summarize(current_state):
             raise HTTPException(
                 status_code=409,
                 detail=(
@@ -367,6 +421,8 @@ async def summarize(request: SessionRequest):
             )
 
         working_state = copy.deepcopy(current_state)
+        working_state["workflow_stage"] = "ready_to_summarize"
+        working_state["discovery_questions_asked"] = min(discovery_questions_asked(current_state), MAX_DISCOVERY_QUESTIONS)
         working_state["executed_nodes"] = []
 
         try:
@@ -400,7 +456,7 @@ async def read_session(session_id: str, user_id: str = Query(min_length=1, max_l
 
 
 @app.post("/api/career-guidance")
-async def career_guidance(request: SessionRequest):
+async def career_guidance(request: CareerGuidanceRequest):
     get_session_or_error(request.session_id, request.user_id)
     async with await get_session_lock(request.session_id):
         state, status = get_session_or_error(request.session_id, request.user_id)
@@ -410,12 +466,13 @@ async def career_guidance(request: SessionRequest):
             raise HTTPException(409, "Complete the career summary before proceeding.")
         try:
             state["guidance"] = await generate_guidance(state)
+            state["workflow_stage"] = "guidance_ready"
+            state["open_button"] = False
         except (CareerGatewayError, LLMError) as exc:
             raise HTTPException(exc.status, str(exc)) from exc
         except Exception as exc:
             logger.exception("Career guidance failed for session %s", request.session_id)
             raise HTTPException(502, "Career guidance could not be generated. Try Proceed again.") from exc
-        state["workflow_stage"] = "guidance_ready"
         save_session(state)
         return session_snapshot(state, status)
 
@@ -427,11 +484,14 @@ async def resume_chat(session_id: str, request: UserRequest):
         state, status = get_session_or_error(session_id, request.user_id)
         if not state.get("guidance"):
             raise HTTPException(409, "Generate career guidance before returning to chat.")
+        if state.get("workflow_stage") == "follow_up":
+            return session_snapshot(state, status)
         prompt = "What would you like to revisit?"
         message = {"role": "assistant", "content": prompt}
         if not state["chat_history"] or state["chat_history"][-1] != message:
             state["chat_history"].append(message)
         state["workflow_stage"] = "follow_up"
+        state["open_button"] = False
         state["response"] = prompt
         save_session(state)
         return session_snapshot(state, status)
@@ -444,6 +504,8 @@ async def close_chat(session_id: str, request: UserRequest):
         state, status = get_session_or_error(session_id, request.user_id, allow_closed=True)
         if status == "closed":
             return session_snapshot(state, status)
+        if adaptive_career(state):
+            raise HTTPException(409, "The next step is not implemented yet.")
         if not state.get("guidance"):
             raise HTTPException(409, "Generate career guidance before starting your journey.")
         state["workflow_stage"] = "completed"

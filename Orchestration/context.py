@@ -1,9 +1,10 @@
 """Task-scoped context builders. Keep conversation data separate from instructions."""
 
 import json
+import re
 
 from Nodes.career_question_bank import format_career_question_bank
-from state import conversation_profile, normalize_career_profile
+from state import ADAPTIVE_CAREER_FLOW, MAX_DISCOVERY_QUESTIONS, conversation_profile, discovery_questions_asked, normalize_career_facts, normalize_career_profile
 from SystemPrompt import SYSTEM_PROMPT
 
 
@@ -42,6 +43,8 @@ PERSONALIZATION RULES
 - Connect relevant profile facts to your questions. For example, do not ask whether the
   user is a student if their supplied profile already says they are a student.
 - If the user corrects a profile fact in conversation, use their latest statement.
+- Use the currently supplied profile facts even if an earlier assistant message
+  incorrectly said those fields were unknown. Correct that earlier statement if relevant.
 - If the user asks what you know about them, answer directly with relevant known
   details, including the profile metadata in Additional user details. Attribute
   profile facts to their profile and avoid revealing account or contact details.
@@ -80,6 +83,39 @@ Identify the main personal concern, if one is present. If its domain is clear,
 acknowledge the concern and propose that category for confirmation.
 Do not ask a deeper discovery question yet.
 """
+
+
+def adaptive_profile_state(state: dict) -> dict:
+    """Retain additional metadata alongside normalized facts, minus private identifiers."""
+    profile = conversation_profile(state.get("user_details") or {})
+    private_keys = {"dob", "dateofbirth", "birthdate", "birthtime", "birthplace", "birthdetails",
+                    "birthinfo", "email", "emailaddress", "phone", "phonenumber", "mobile", "mobilenumber",
+                    "address", "homeaddress", "password", "apikey", "token", "accesstoken", "secret",
+                    "aadhaar", "ssn", "userid", "createdat", "updatedat"}
+
+    def clean(value, depth=0):
+        if depth > 6:
+            return None
+        if isinstance(value, dict):
+            return {key: clean(item, depth + 1) for key, item in value.items()
+                    if isinstance(key, str) and re.sub(r"[^a-z0-9]", "", key.casefold()) not in private_keys}
+        if isinstance(value, list):
+            return [clean(item, depth + 1) for item in value[:30]]
+        return value
+
+    details = {**normalize_career_facts(profile), **{key: value for key, value in clean(profile).items()
+                                                   if key not in normalize_career_facts(profile)}}
+    details.pop("name", None)
+    return {**state, "user_details": details}
+
+
+def adaptive_career(state: dict) -> str:
+    return (
+        f"Original concern: {state.get('initial_query', '')}\n\n"
+        f"Discovery questions already asked: {discovery_questions_asked(state)} of {MAX_DISCOVERY_QUESTIONS}.\n"
+        f"Recent conversation:\n{format_history(state.get('chat_history', []), limit=100)}\n\n"
+        f"Latest user message: {state['latest_user_message']}"
+    )
 
 
 def confirm(state: dict) -> str:
@@ -121,13 +157,14 @@ def domain_plan(state: dict, *, fallback: tuple[str, ...]) -> str:
     numbered_fallback = "\n".join(
         f"{number}. {question}" for number, question in enumerate(fallback, start=1)
     )
+    budget = ("Create up to 5 concise follow-up questions specific to this concern. If enough is already known, set ready_to_summarize=true and return no questions." if state.get("career_flow_version") == ADAPTIVE_CAREER_FLOW else "Create 3 to 5 concise follow-up questions specific to this concern.")
     return f"""
 Locked category: {state.get('identified_category')}
 User's original concern: {state.get('initial_query')}
 Conversation so far:
 {format_history(state.get('chat_history', []), limit=40)}
 
-Create 3 to 5 concise follow-up questions specific to this concern. Avoid asking for
+{budget} Avoid asking for
 information already supplied. Explore the situation, what has happened, what the user
 has tried, and what they hope to understand or change. Ask only one question per turn.
 

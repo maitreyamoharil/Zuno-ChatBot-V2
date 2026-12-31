@@ -5,6 +5,12 @@ pip install -r requirements.txt
 uvicorn app:app --reload
 deactivate
 
+## Docker deployment
+
+For VM deployment with Docker Compose, see [DOCKER_DEPLOYMENT.md](DOCKER_DEPLOYMENT.md).
+The stack builds the backend and React frontend separately, persists SQLite in a
+Docker volume, and supports optional password-protected HTTPS ingress.
+
 ## Chat UI
 
 Start FastAPI from the repository root with `uvicorn app:app --reload` after
@@ -19,19 +25,32 @@ npm run dev
 ```
 
 Open <http://localhost:3000>. Vite forwards `/api` and `/health` to FastAPI
-on `http://127.0.0.1:8000`. Enter your user ID and name, then send your first
-message to start a session. Turn on **Fetch user details** to retrieve the
-entered ID from the user lookup service before creating the session. Leave it
-off to create the session using just the information you entered.
-ZUNO uses the fetched name, profile fields, and additional `metadata` to personalize
-replies and skip questions the profile already answers. Each chat reply has at most two
-sentences, with at most eight words per sentence.
+on `http://127.0.0.1:8000`. Enter your user ID (name is optional), then send your first
+message to start a session. **Fetch user details** defaults to enabled for new
+browser preferences so the user lookup service can supply the profile. The checkbox
+remains available for manual/development sessions.
+ZUNO uses the fetched name and relevant profile facts to personalize replies and avoid
+repeating known questions. New Career sessions use adaptive conversation; other domains
+and previously saved Career sessions retain the existing short question-plan flow.
 
-For career chats, **Summarize now** saves the summary. **Proceed** generates four
-career guidance sections for that same session. **Return to Chat** resumes the
-conversation, and **Start My Journey** saves and closes it. Relationship chats
-finish when summarized. **New chat** keeps the profile fields and starts a fresh
-session on the next send.
+### Confirmed Career conversations
+
+ZUNO keeps initial replies short, identifies a category and asks the user explicitly
+whether to lock it for the conversation. Only after confirmation does Career discovery
+begin. The conversation uses normalized profile facts, relevant additional metadata,
+and the user's earlier answers. It asks a maximum of five follow-up questions, or
+fewer if sufficient context is known. The initial confirmation does not use the budget.
+**Summarize now** becomes available when discovery is ready. After the summary there is
+one **Proceed to Career Engine** action. It calls the required gateway and generates
+four guidance cards from the returned evidence, including available placement prospects
+and validated Direction rankings. Estimates are not guarantees of placement.
+
+The guidance screen provides **Revert back to chat** (continue asking questions about the
+same saved results, with **View guidance** available) and **Proceed with the next step**
+(a placeholder only; no new workflow, challenge, or closure). Previously generated
+optional-engine drafts are restored to the summary/Proceed path. Historical closed
+consultations remain unchanged. Other categories retain their existing discovery and
+Coming soon behavior. **New chat** starts a fresh consultation.
 
 Set the two base URLs in the root `.env`, omitting `/api/v1` from each.
 

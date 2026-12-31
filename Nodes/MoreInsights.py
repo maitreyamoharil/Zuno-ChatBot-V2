@@ -11,7 +11,7 @@ from Nodes.career_question_bank import (
     CAREER_QUESTION_BY_ID,
 )
 from Services.llm import LLMError
-from state import conversation_profile
+from state import ADAPTIVE_CAREER_FLOW, conversation_profile
 
 
 GENERIC_QUESTION = "What matters most to you?"
@@ -154,8 +154,14 @@ async def create_other_question_plan(state: dict) -> tuple[str, list[str]]:
     questions = list(dict.fromkeys(question for question in clean_questions if question))[:5]
     excluded = set(result.excluded_fallback_numbers)
 
+    if state.get("career_flow_version") == ADAPTIVE_CAREER_FLOW and result.ready_to_summarize:
+        return short_sentence(result.opening_message), []
+
+    # New sessions may choose fewer than three valid questions. An empty plan
+    # without an explicit readiness signal still uses the existing safe fallback.
+    minimum = len(questions) if state.get("career_flow_version") == ADAPTIVE_CAREER_FLOW and questions else 3
     for number, question in enumerate(fallback, start=1):
-        if len(questions) >= 3:
+        if len(questions) >= minimum:
             break
         if number not in excluded and question not in questions:
             questions.append(question)
@@ -200,6 +206,9 @@ async def more_insights_node(state: dict) -> dict:
             opening, questions = await create_other_question_plan(state)
             question_ids = []
 
+        if not questions:
+            return node_result(state, node_name, chat_reply(opening, SUMMARY_INVITATION),
+                               current_question="", workflow_stage="ready_to_summarize", open_button=True)
         first_question = questions[0]
         response = f"{opening} {first_question}".strip()
 

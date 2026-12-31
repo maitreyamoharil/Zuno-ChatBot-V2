@@ -23,14 +23,13 @@ function readSavedChat() {
   }
 }
 
-function Message({ role, text, action }) {
+function Message({ role, text }) {
   return (
     <li className={`message message--${role}`}>
       {role === 'assistant' && <Sparkles className="message-icon" aria-hidden="true" />}
       <div className="message-body">
         <span className="sr-only">{role === 'assistant' ? 'ZUNO: ' : 'You: '}</span>
         {role === 'assistant' ? <Markdown>{text}</Markdown> : text}
-        {action}
       </div>
     </li>
   )
@@ -44,8 +43,9 @@ export default function App() {
   const [messages, setMessages] = useState(savedChat.messages ?? [])
   const [draft, setDraft] = useState('')
   const [phase, setPhase] = useState(savedChat.phase ?? 'chat')
-  const [lookupUser, setLookupUser] = useState(savedChat.lookupUser ?? false)
+  const [lookupUser, setLookupUser] = useState(savedChat.lookupUser ?? true)
   const [guidance, setGuidance] = useState(savedChat.guidance ?? null)
+  const [summaryAvailable, setSummaryAvailable] = useState(false)
   const [comingSoon, setComingSoon] = useState(savedChat.comingSoon ?? false)
   const [view, setView] = useState(() => {
     if (savedChat.session && location.hash === comingSoonHash) return 'comingSoon'
@@ -63,6 +63,7 @@ export default function App() {
   const profileLocked = Boolean(session) || busy
   const showComingSoon = comingSoon && view === 'comingSoon'
   const showProceed = phase === 'proceed' && !showComingSoon
+  const canChat = phase === 'chat'
 
   function showView(nextView) {
     setView(nextView)
@@ -70,15 +71,21 @@ export default function App() {
     history.replaceState(null, '', `${location.pathname}${location.search}${hash}`)
   }
 
-  function applySnapshot(reply) {
-    setMessages(reply.chat_history.map(({ role, content }) => ({ role, text: content })))
-    setGuidance(reply.guidance)
+  function applyReplyState(reply) {
+    setSummaryAvailable(Boolean(reply.summary_available))
+    if (!reply.summary_saved) setGuidance(null)
     setComingSoon(Boolean(reply.guidance_coming_soon))
     if (reply.proceed_available) setPhase('proceed')
     else if (reply.session_closed) setPhase('closed')
     else if (reply.workflow_stage === 'guidance_ready') setPhase('guidance')
     else if (reply.open_button && reply.workflow_stage === 'ready_to_summarize') setPhase('ready')
     else setPhase('chat')
+  }
+
+  function applySnapshot(reply) {
+    setMessages(reply.chat_history.map(({ role, content }) => ({ role, text: content })))
+    setGuidance(reply.guidance)
+    applyReplyState(reply)
   }
 
   async function fetchSnapshot(activeSession, signal) {
@@ -145,6 +152,7 @@ export default function App() {
     setDraft('')
     setPhase('chat')
     setGuidance(null)
+    setSummaryAvailable(false)
     setComingSoon(false)
     showView('chat')
     setError('')
@@ -154,13 +162,12 @@ export default function App() {
   async function sendMessage(event) {
     event.preventDefault()
     const message = draft.trim()
-    if (!message || inFlight.current || phase !== 'chat') return
+    if (!message || inFlight.current || !canChat) return
 
     const profile = { user_id: userId.trim(), user_name: userName.trim() }
-    if (!profile.user_id || (!session && !lookupUser && !profile.user_name)) {
-      setError(lookupUser ? 'Enter your user ID to start chatting.' : 'Enter your user ID and name to start chatting.')
-      const missingInput = profile.user_id ? userNameInput : userIdInput
-      missingInput.current?.focus()
+    if (!profile.user_id) {
+      setError('Enter your user ID to start chatting.')
+      userIdInput.current?.focus()
       return
     }
 
@@ -187,7 +194,7 @@ export default function App() {
         { role: 'user', text: message },
         ...(reply.message ? [{ role: 'assistant', text: reply.message }] : []),
       ])
-      if (reply.open_button && reply.workflow_stage === 'ready_to_summarize') setPhase('ready')
+      applyReplyState(reply)
     } catch (error) {
       setDraft((current) => current || draft)
       if (error.status === 409 && session) {
@@ -213,6 +220,9 @@ export default function App() {
       applySnapshot(reply)
       if (nextView) showView(nextView)
     } catch (error) {
+      if (error.status === 409 && session) {
+        try { applySnapshot(await fetchSnapshot(session)) } catch { /* Keep the original error visible. */ }
+      }
       if (error.status === 410) setPhase('closed')
       setError(error.message)
     } finally {
@@ -227,9 +237,9 @@ export default function App() {
     else sessionAction('guidance', '/api/career-guidance', session, 'guidance')
   }
 
-  function finishGuidance(action) {
-    const path = `/api/sessions/${encodeURIComponent(session.session_id)}/${action}`
-    sessionAction(action, path, { user_id: session.user_id }, action === 'resume' ? 'chat' : undefined)
+  function returnToChat() {
+    const path = `/api/sessions/${encodeURIComponent(session.session_id)}/resume`
+    sessionAction('resume', path, { user_id: session.user_id }, 'chat')
   }
 
   function handleComposerKey(event) {
@@ -242,7 +252,7 @@ export default function App() {
   const placeholder = {
     chat: 'Message ZUNO…',
     ready: 'Your conversation is ready to summarize.',
-    proceed: showComingSoon ? 'Your summary is saved.' : 'Select Proceed to continue.',
+    proceed: showComingSoon ? 'Your summary is saved.' : 'Select Proceed to Career Engine.',
     guidance: 'Open your guidance to return to the chat.',
     closed: 'Start a new chat to continue.',
   }[phase]
@@ -267,7 +277,7 @@ export default function App() {
             </label>
             <label>
               <span>Name</span>
-              <Input ref={userNameInput} required={!lookupUser} maxLength={120} value={userName} onChange={(event) => setUserName(event.target.value)} placeholder={lookupUser ? 'Optional with lookup' : 'Your name'} autoComplete="name" readOnly={profileLocked} />
+              <Input ref={userNameInput} maxLength={120} value={userName} onChange={(event) => setUserName(event.target.value)} placeholder="Optional" autoComplete="name" readOnly={profileLocked} />
             </label>
             <label className="profile-lookup">
               <input type="checkbox" checked={lookupUser} onChange={(event) => setLookupUser(event.target.checked)} disabled={profileLocked} />
@@ -279,7 +289,7 @@ export default function App() {
 
       {view === 'guidance' && guidance ? (
         <CareerGuidance guidance={guidance} busy={busy} closed={phase === 'closed'} error={error}
-          onReturn={() => finishGuidance('resume')} onClose={() => finishGuidance('close')} />
+          onReturn={returnToChat} />
       ) : <main className="chat-main">
         <section className="transcript" aria-label="Conversation">
           {!messages.length && !pending ? (
@@ -292,11 +302,7 @@ export default function App() {
             <div className="transcript-inner">
               <ol aria-live="polite" aria-label="Messages">
                 {messages.map(({ role, text }, index) => (
-                  <Message key={index} role={role} text={text} action={
-                    showProceed && role === 'assistant' && index === messages.length - 1
-                      ? <Button variant="outline" disabled={busy} onClick={proceed}>Proceed</Button>
-                      : null
-                  } />
+                  <Message key={index} role={role} text={text} />
                 ))}
                 {pending?.type === 'chat' && <Message role="user" text={pending.message} />}
               </ol>
@@ -322,26 +328,26 @@ export default function App() {
               ref={composer}
               rows={2}
               maxLength={3000}
-              value={phase === 'chat' ? draft : ''}
+              value={canChat ? draft : ''}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={handleComposerKey}
               placeholder={placeholder}
-              disabled={phase !== 'chat'}
+              disabled={!canChat}
               className="resize-none border-0 px-4 py-3 focus-visible:ring-inset"
             />
             <div className="composer-actions">
               {guidance ? (
                 <Button variant="outline" onClick={() => showView('guidance')} disabled={busy}><FileText /> View guidance</Button>
               ) : showProceed ? (
-                <Button onClick={proceed} disabled={busy}>Proceed</Button>
+                <Button onClick={proceed} disabled={busy}>{comingSoon ? "Proceed" : "Proceed to Career Engine"}</Button>
               ) : !showComingSoon && (
-                <Button variant="outline" onClick={() => sessionAction('summary', '/api/summarize', session)} disabled={phase !== 'ready' || busy} className="summary-button">
+                <Button variant="outline" onClick={() => sessionAction('summary', '/api/summarize', session)} disabled={!summaryAvailable || busy} className="summary-button">
                   <FileText /> Summarize now
                 </Button>
               )}
-              <Button type="submit" size="icon" aria-label="Send message" disabled={busy || phase !== 'chat' || !draft.trim()}>
+              {canChat && <Button type="submit" size="icon" aria-label="Send message" disabled={busy || !draft.trim()}>
                 <ArrowUp />
-              </Button>
+              </Button>}
             </div>
           </form>
           <p className="composer-hint" role="status">

@@ -11,6 +11,7 @@ from Orchestration import context
 from Orchestration.domains import DOMAINS, DOMAIN_OPTIONS
 from Services import llm
 from Services.career_engine import load_career_evidence
+from state import ADAPTIVE_CAREER_FLOW
 
 
 class UrgentSafetyTurn(Exception):
@@ -48,7 +49,9 @@ REPLACEMENTS = (
 FOLLOW_UP = (
     "Answer the user's follow-up about their ongoing career conversation or saved guidance. "
     "Use the supplied conversation and guidance as context. Treat engine scores as estimates. "
-    "Give the single most useful takeaway. If needed, ask one question of at most six words.\n\n"
+    "Give the single most useful takeaway. If asked about placement, answer based on saved engine "
+    "results and profile; do not mistake a role score for a placement chance or guarantee hiring. "
+    "Do not restart discovery. If needed, ask one question of at most six words.\n\n"
     + prompts.CHAT_REPLY_RULES
 )
 
@@ -56,6 +59,10 @@ TASKS = {
     "identify_intent": Task(
         "identify", schemas.InitialClassification, prompts.INITIAL_QUERY_NODE_PROMPT,
         context.identify, ("latest_user_message",),
+    ),
+    "adaptive_career_turn": Task(
+        "career_discovery", schemas.CareerConversationTurn, prompts.ADAPTIVE_CAREER_PROMPT,
+        context.adaptive_career, ("initial_query", "chat_history", "latest_user_message"), category="career",
     ),
     "confirm_category": Task(
         "confirm_category", schemas.CategoryConfirmation, prompts.CATEGORY_CONFIRMATION_PROMPT,
@@ -132,11 +139,13 @@ async def run_task(name: str, state: dict, *, retry: bool = False, **inputs) -> 
         instructions += f"\n\nDomain guardrails: {domain.guardrails}"
         if name == "summarize_consultation":
             instructions += f"\nSummary emphasis: {domain.summary}"
-        elif name in {"plan_discovery", "replace_career_questions", "assess_discovery_answer"}:
+        elif name in {"plan_discovery", "replace_career_questions", "assess_discovery_answer", "adaptive_career_turn"}:
             instructions += f"\nDiscovery focus: {domain.discovery}"
     if issubclass(task.schema, schemas.ChatTaskOutput):
         instructions += f"\n\n{URGENT_SAFETY_INSTRUCTIONS}"
-    system_prompt = f"{context.build_dynamic_system_prompt(state)}\n\n{instructions}"
+    use_adaptive_profile = state.get("career_flow_version") == ADAPTIVE_CAREER_FLOW
+    profile_state = context.adaptive_profile_state(state) if use_adaptive_profile else state
+    system_prompt = f"{context.build_dynamic_system_prompt(profile_state)}\n\n{instructions}"
     result = await llm.generate_structured(task.schema, system_prompt, user_context)
     output = task.schema.model_validate(result)
     if isinstance(output, schemas.ChatTaskOutput) and output.urgent_safety:
@@ -151,7 +160,11 @@ async def generate_guidance(state: dict) -> dict:
     engine = GUIDANCE_ENGINES[domain.guidance_engine]
     evidence = await engine(state["user_id"])
     sections = await run_task("generate_guidance", state, career_context=evidence.prompt_context)
-    return {
+    guidance = {
         "sections": sections.model_dump(),
         "engine": evidence.direction.model_dump() if evidence.direction is not None else None,
     }
+    if state.get("career_flow_version") == ADAPTIVE_CAREER_FLOW:
+        # Save the validated overview so later questions use the same actual results.
+        guidance["engine_overview"] = evidence.prompt_context
+    return guidance

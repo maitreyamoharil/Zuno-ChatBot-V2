@@ -1,5 +1,37 @@
 # ZUNO backend API and workflow
 
+## Current confirmed Career flow (new sessions)
+
+New sessions persist `career_flow_version=2`. On each initial message, `identify_intent`
+classifies the concern. A clear topic moves to `confirm_category`, with a personalized
+confirmation for Career. Only an explicit confirmation locks the category. The
+`CareerConversation` node then uses `adaptive_career_turn` for profile-aware discovery.
+The API counts displayed follow-up questions in `discovery_questions_asked` and enforces
+`discovery_question_limit=5`, excluding category confirmation. It can become ready earlier
+if the user has provided enough context. Replies are short, and the summary action becomes
+available only at `ready_to_summarize`. Previously looping sessions exceeding the limit
+restore directly to that state.
+
+1. `POST /api/summarize` saves the summary and transitions to `summarized`.
+2. `POST /api/career-guidance` accepts only `user_id` and `session_id`. It always calls
+   the Career Engine overview endpoint if guidance has not already been saved. The result
+   transitions to `guidance_ready` and contains four guidance sections, validated Direction
+   rankings when available, and the validated engine overview. A failed engine request
+   leaves the summary intact, allowing retry.
+3. `POST /api/sessions/{session_id}/resume` moves to `follow_up`. Future chat messages use
+   the same persisted summary and guidance. `GET /api/sessions/{session_id}` or a repeated
+   career-guidance request retrieves the saved results without re-running the engine.
+4. **Proceed with the next step** intentionally does not invoke a backend workflow, close
+   the session or generate a challenge. It is reserved for a future integration.
+
+Relevant nested profile metadata is included in the prompts, with unnecessary birth and
+contact identifiers excluded. Existing optional-engine drafts migrate into the required
+summary/Proceed path on restore. Older closed consultations remain unchanged. The legacy
+question-plan and close endpoints remain available to historical sessions only.
+
+The following sections describe shared endpoints and the earlier question-plan path; the
+current Career flow above supersedes any older Start My Journey UI behavior.
+
 ZUNO Conversation API v3.1.0 is a turn-based FastAPI service. The client creates a consultation, sends one message per chat request, and calls the summary endpoint once the backend reports that enough information has been collected. LangGraph routes each request through the appropriate node, Gemini supplies structured model output, and SQLite stores the session and completed consultation.
 
 ## 1. Request lifecycle

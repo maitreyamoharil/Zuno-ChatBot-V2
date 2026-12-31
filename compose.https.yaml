@@ -1,0 +1,29 @@
+# Optional public HTTPS ingress for a password-protected deployment.
+# Start with: docker compose -f compose.yaml -f compose.https.yaml up -d
+services:
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      ZUNO_DOMAIN: "${ZUNO_DOMAIN:?Set ZUNO_DOMAIN to your public DNS hostname in .env}"
+      ZUNO_AUTH_USER: "${ZUNO_AUTH_USER:-zuno-admin}"
+      ZUNO_AUTH_HASH: "${ZUNO_AUTH_HASH:?Set ZUNO_AUTH_HASH to a bcrypt password hash in .env}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      frontend:
+        condition: service_healthy
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:

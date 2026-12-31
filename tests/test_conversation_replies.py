@@ -22,7 +22,7 @@ LEGACY_CAREER_QUESTION = (
 
 class ConversationReplyTests(unittest.IsolatedAsyncioTestCase):
     def make_state(self, **updates):
-        return {**create_initial_state("user", "session", "today"), **updates}
+        return {**create_initial_state("user", "session", "today", career_flow_version=1), **updates}
 
     async def turn(self, state, *model_outputs):
         responses = iter(model_outputs)
@@ -342,7 +342,7 @@ class ConversationReplyTests(unittest.IsolatedAsyncioTestCase):
 
         message = "Yes please, what do you know about me?"
         state = {
-            **saved_state, "workflow_stage": "confirm_category", "identified_category": "career",
+            **saved_state, "career_flow_version": 1, "workflow_stage": "confirm_category", "identified_category": "career",
         }
 
         async def respond(schema, prompt, context):

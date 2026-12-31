@@ -4,6 +4,7 @@ from Nodes.chat_reply import REPLY_FALLBACK, chat_reply, short_sentence
 from Nodes.common import node_result, start_node
 from Orchestration.core import run_task
 from Orchestration.domains import DOMAINS
+from state import ADAPTIVE_CAREER_FLOW
 
 PERSONAL_INVITATION = "What would you like to talk about today?"
 BOUNDARY = "I can help you think through personal concerns."
@@ -18,10 +19,20 @@ def confirmation_question(category: str | None) -> str:
     return "What would you like to focus on?"
 
 
+def career_confirmation(state: dict) -> str:
+    """Name the concern and require an explicit category lock before discovery."""
+    first_name = str(state.get("user_name") or "").strip().split()
+    acknowledgement = "You're concerned about your career."
+    if first_name:
+        acknowledgement = short_sentence(f"You're concerned about your career, {first_name[0]}.") or acknowledgement
+    return chat_reply(acknowledgement, "Shall we lock in career for today?")
+
+
 async def initial_query_identification_node(state: dict) -> dict:
     node_name = "InitialQueryIdentification"
     state = start_node(state, node_name)
     latest_message = state.get("latest_user_message", "").strip()
+    adaptive = state.get("career_flow_version") == ADAPTIVE_CAREER_FLOW
 
     # A category has already been proposed; we are waiting for confirmation/correction.
     if state.get("workflow_stage") == "confirm_category":
@@ -29,6 +40,11 @@ async def initial_query_identification_node(state: dict) -> dict:
         result = await run_task("confirm_category", state)
 
         if result.decision == "confirm":
+            if adaptive and proposed_category == "career":
+                return node_result(
+                    state, node_name, "", category_locked=True,
+                    workflow_stage="career_discovery",
+                )
             return node_result(
                 state,
                 node_name,
@@ -45,7 +61,7 @@ async def initial_query_identification_node(state: dict) -> dict:
             return node_result(
                 state,
                 node_name,
-                chat_reply(short_sentence(result.response), confirmation_question(corrected)),
+                career_confirmation(state) if adaptive and corrected == "career" else chat_reply(short_sentence(result.response), confirmation_question(corrected)),
                 identified_category=corrected,
                 initial_query=latest_message if corrected != proposed_category else state.get("initial_query"),
                 category_locked=False,
@@ -71,7 +87,7 @@ async def initial_query_identification_node(state: dict) -> dict:
 
     if result.category in DOMAINS:
         category = result.category
-        response = chat_reply(
+        response = career_confirmation(state) if adaptive and category == "career" else chat_reply(
             short_sentence(result.acknowledgement),
             short_sentence(result.confirmation_question, question=True)
             or confirmation_question(category),

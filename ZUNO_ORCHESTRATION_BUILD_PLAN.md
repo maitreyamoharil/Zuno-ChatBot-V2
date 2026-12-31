@@ -1,5 +1,36 @@
 # ZUNO orchestration build plan and Codex handoff
 
+## Current checkpoint: confirmed, mandatory-engine Career flow
+
+The latest product flow supersedes the challenge-draft experiment. Every topic is
+explicitly confirmed before discovery. New Career sessions use a `CareerConversation`
+LangGraph node, relevant profile metadata, and a maximum of five short follow-up
+questions. The summary is saved before the user sees a single Proceed action; the
+Career Engine overview is mandatory. Saved guidance remains available when the user
+reverts to chat to ask follow-up questions. The next-step button is a placeholder only:
+no challenge or downstream workflow is implemented. Historical challenge drafts restore
+at summary/Proceed, and legacy closed consultations are preserved. The remaining plan
+below records earlier milestones and legacy behavior.
+
+Acceptance checks for live-model evaluation (in addition to mocked regression tests):
+
+| Reference case | Behavior to verify |
+| --- | --- |
+| First job | Discover actual interests and evidence, such as a project, before proposing options. |
+| Leadership | Separate the immediate promotion trigger from the desire for ownership and income continuity. |
+| Career restart | Recognize informal experience and respect available hours and personal milestones. |
+| Family business | Explore decision authority, demand, permissions and financial constraints before commitments. |
+| Filmmaking | Explore creative and technical strengths without assuming a sudden transition is required. |
+| Exam preparation | Respect the user's desire to earn while continuing preparation. |
+| Layoff | Address the immediate family conversation before proposing a short job-search plan. |
+| Relocation offer | Clarify actual work, compensation and schedule instead of assuming the higher offer is best. |
+| Course choice | Explore curiosity and eligibility while preserving options. |
+| Automation | Find demonstrated review skills and propose an approved, realistic experiment. |
+
+All cases must support a conversationally appropriate number of turns, no unsupported
+profile inferences, explicit category confirmation, and the mandatory engine step. The mocked API tests in
+`tests/test_adaptive_career.py` verify lifecycle and persistence, not actual model quality.
+
 ## Start here
 
 | Checkpoint | Recorded state |

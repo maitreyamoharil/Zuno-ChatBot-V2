@@ -1,0 +1,16 @@
+# Never include the local frontend environment or installed dependencies.
+**
+!Dockerfile
+!nginx.conf
+!package.json
+!package-lock.json
+!index.html
+!vite.config.js
+!jsconfig.json
+!components.json
+!src/
+!src/**
+
+**/.env*
+**/node_modules
+**/node_modules/**

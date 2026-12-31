@@ -126,7 +126,7 @@ class ConversationSummary(BaseModel):
 class GuidanceSections(BaseModel):
     overall_guidance: GuidanceCard = Field(description="Connect the guidance to the user's goal.")
     career_outlook: GuidanceCard = Field(
-        description="Describe an engine-suggested option or the limits of the outlook."
+        description="Describe engine-supported career or placement prospects and their limits. Do not invent placement probabilities."
     )
     what_you_need: GuidanceCard = Field(description="Name a relevant skill or preparation step to check.")
     action_steps: GuidanceCard = Field(description="Give one or two practical actions the user can take soon.")
@@ -144,6 +144,8 @@ class ReplacementCareerQuestions(ChatTaskOutput):
 
 
 class DomainPlan(InsightQuestionSet):
+    questions: list[str] = Field(description="Up to five relevant questions about missing facts; empty if ready to summarize.")
+    ready_to_summarize: bool = Field(default=False, description="The concern and known context are sufficient; no further questions are necessary.")
     excluded_fallback_numbers: list[int] = Field(
         default_factory=list,
         description="Numbers of fallback questions that are already answered or irrelevant.",
@@ -159,3 +161,13 @@ class InsightTurn(TopicIntent):
 
 class FollowUpReply(ChatTaskOutput):
     reply: str = Field(min_length=1)
+
+
+class CareerConversationTurn(ChatTaskOutput):
+    reply: str = Field(min_length=1, description="One or two short sentences; at most one question.")
+    ready_to_summarize: bool = Field(
+        default=False, description="Enough context is known or the user wants guidance now rather than further questions."
+    )
+    reconsider_focus: bool = Field(
+        default=False, description="The user explicitly corrects an incorrect initial career interpretation."
+    )

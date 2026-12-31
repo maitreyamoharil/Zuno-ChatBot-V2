@@ -45,7 +45,7 @@ def overview_with_direction(engine):
 class FinalOutputTests(unittest.TestCase):
     def setUp(self):
         self.state = create_initial_state(
-            "user", "test-session", "", user_details={"current_role": "Retail associate"}
+            "user", "test-session", "", user_details={"current_role": "Retail associate"}, career_flow_version=1
         )
         self.state.update(
             initial_query="Could I switch to data analysis?",

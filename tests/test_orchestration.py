@@ -114,11 +114,33 @@ class ConsultationTests(unittest.TestCase):
         self.assertIn(DOMAINS[domain].summary, calls[-1].args[1])
 
     def test_career(self):
+        # Previously saved sessions continue to use the original question bank.
+        state, _ = load_session(self.identity["session_id"])
+        state.pop("career_flow_version", None)
+        save_session(state)
         self.exercise_domain("career", "Can I switch jobs?", {"question_ids": [1, 2, 3, 4, 5]}, 5)
 
     def test_relationship(self):
         questions = ["What happened?", "How did you feel?", "What would help?"]
         self.exercise_domain("relationship", "We argue often.", {"questions": questions}, 3)
+
+    def test_noncareer_repeated_questions_also_consume_budget(self):
+        self.provider.side_effect = [classification("relationship"),
+            {"decision": "confirm", "response": "Okay."},
+            {"opening_message": "", "questions": ["What happened?"]},
+            *[{"intent": "small_talk", "acknowledgement": "", "reply": "Take your time."}] * 5]
+        self.chat("We argue often.")
+        first = self.chat("Yes")
+        self.assertEqual(first["discovery_questions_asked"], 1)
+        self.assertEqual(first["question_progress"]["total"], 1)
+        for count in range(2, 6):
+            result = self.chat("Hi")
+            self.assertEqual(result["discovery_questions_asked"], count)
+            self.assertFalse(result["open_button"])
+        capped = self.chat("Hi again")
+        self.assertTrue(capped["open_button"])
+        self.assertEqual(capped["discovery_questions_asked"], 5)
+        self.assertNotIn("?", capped["message"])
 
     def test_new_domains_with_registered_fallbacks(self):
         cases = {

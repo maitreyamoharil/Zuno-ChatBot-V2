@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import Markdown from 'react-markdown'
 import { Button } from '@/components/ui/button'
 
@@ -10,8 +11,10 @@ const cards = [
 
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 })
 
-export default function CareerGuidance({ guidance, busy, closed, error, onReturn, onClose }) {
-  const { sections, engine } = guidance
+export default function CareerGuidance({ guidance, busy, closed, error, onReturn }) {
+  const { sections, engine, engine_overview: overview } = guidance
+  const [nextStepPending, setNextStepPending] = useState(false)
+  const additionalResults = (overview?.results ?? []).filter((result) => result.sub_engine !== 'direction' || !engine)
 
   return (
     <main className="guidance-page">
@@ -47,13 +50,25 @@ export default function CareerGuidance({ guidance, busy, closed, error, onReturn
           </section>
         ))}
       </div>
+      {!!additionalResults.length && <section className="guidance-card">
+        <h3>Additional Career Engine results</h3>
+        {additionalResults.map((result, index) => <div className="engine-details" key={`${result.sub_engine}-${index}`}>
+          <h4>{result.sub_engine.replaceAll('_', ' ')}</h4>
+          <p>{result.headline}</p>
+          <p>Engine confidence: {result.confidence.level}</p>
+          {!!result.warnings?.length && <ul>{result.warnings.map((warning, i) => <li key={i}>{warning}</li>)}</ul>}
+        </div>)}
+      </section>}
+      {!!overview?.unavailable_sub_engines?.length && <p className="reply-notice">Unavailable results: {overview.unavailable_sub_engines.join(', ')}.</p>}
+      <p className="reply-notice">Engine results are estimates, not guaranteed placement outcomes.</p>
       {error && <p className="request-error" role="alert">{error}</p>}
       {closed ? <p role="status">Your guidance is saved and this chat is closed.</p> : (
         <div className="guidance-actions">
-          <Button variant="outline" onClick={onReturn} disabled={busy}>Return to Chat</Button>
-          <Button onClick={onClose} disabled={busy}>Start My Journey</Button>
+          <Button variant="outline" onClick={onReturn} disabled={busy}>Revert back to chat</Button>
+          <Button onClick={() => setNextStepPending(true)} disabled={busy}>Proceed with the next step</Button>
         </div>
       )}
+      {nextStepPending && <p role="status">The next step is not implemented yet.</p>}
     </main>
   )
 }

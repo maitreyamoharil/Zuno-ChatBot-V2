@@ -1,5 +1,33 @@
 # ZUNO data flow, system flow, and routing logic
 
+## Confirmed Career conversation (current new-session path)
+
+```mermaid
+flowchart TD
+    Start[New session] --> Identify{Identify category}
+    Identify -->|Unclear or small talk| Clarify[Short reply]
+    Clarify --> Identify
+    Identify -->|Clear career concern| Confirm{Confirm Career with user}
+    Confirm -->|No or unclear| Identify
+    Confirm -->|Yes| Explore[Use profile and ask relevant follow-up]
+    Explore --> Ready{Enough context or five follow-ups?}
+    Ready -->|No| Explore
+    Ready -->|Yes| Summary[Summarize Now]
+    Summary --> Proceed[Proceed to Career Engine]
+    Proceed --> Engine[Call required Career Engine API]
+    Engine --> Guidance[Show saved guidance and prospects]
+    Guidance -->|Revert back to chat| FollowUp[Follow-up chat with saved results]
+    FollowUp -->|View guidance| Guidance
+    Guidance -->|Proceed with the next step| Stop[Stop - future integration]
+```
+
+The category must be explicitly confirmed before discovery. The backend enforces the
+five-question budget. The existing profile and conversation are reused throughout. The
+Career Engine is required after summary; its results are estimates, not guarantees.
+The next-step button has no backend action. No challenge is generated or locked.
+
+## Legacy question-plan workflow and shared boundaries
+
 All seven domains support discovery, a saved summary, and **Proceed**. Career opens engine-backed guidance. Relationship, Health, Wealth, Finance, Growth, and Other show **Coming soon** alongside the saved summary.
 
 ## 1. Data flow and system boundaries
@@ -64,9 +92,9 @@ flowchart TD
     Ready -->|"Failure"| Retry["Keep the summary and offer retry"]
     Retry --> CareerProceed
     Ready -->|"Success"| Cards["Show four guidance cards and any available Direction rankings"]
-    Cards -->|"Return to Chat"| FollowUp["Resume with saved summary and guidance"]
+    Cards -->|"Revert back to chat"| FollowUp["Resume with saved summary and guidance"]
     FollowUp -->|"View guidance"| Cards
-    Cards -->|"Start My Journey"| Close["Close session and save final consultation"]
+    Cards -->|"Proceed with the next step"| Close["Stop - future integration"]
 
     Capability -->|"Six deferred domains"| Saved["Close session and save final summary"]
     Saved --> DeferredProceed["Proceed opens Coming soon in the browser"]

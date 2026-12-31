@@ -1,0 +1,13 @@
+# Only enable this ingress after pointing your domain at the VM.
+https://{$ZUNO_DOMAIN} {
+    encode zstd gzip
+
+    # Shared staging access protection; not end-user authentication.
+    basic_auth {
+        {env.ZUNO_AUTH_USER} {env.ZUNO_AUTH_HASH}
+    }
+
+    reverse_proxy frontend:80 {
+        header_up -Authorization
+    }
+}
