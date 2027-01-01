@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 import SystemPrompt as prompts
 from Nodes import schemas
+from Nodes.chat_reply import explicit_turn_language
 from Orchestration import context
 from Orchestration.domains import DOMAINS, DOMAIN_OPTIONS
 from Services import llm
@@ -17,8 +18,18 @@ from state import ADAPTIVE_CAREER_FLOW
 class UrgentSafetyTurn(Exception):
     """The current chat turn needs an immediate safety response."""
 
+    def __init__(self, language: str = "english"):
+        self.language = language
+
 
 URGENT_SAFETY_REPLY = "Please contact local emergency services now."
+URGENT_SAFETY_REPLY_HINGLISH = "Please abhi local emergency services se sampark karein."
+
+
+def is_urgent_safety_reply(reply: str | None) -> bool:
+    return reply in {URGENT_SAFETY_REPLY, URGENT_SAFETY_REPLY_HINGLISH}
+
+
 URGENT_SAFETY_INSTRUCTIONS = (
     "Check the latest user message for immediate danger or imminent serious harm "
     "to the user or someone else, including a possible medical emergency. If it "
@@ -63,6 +74,9 @@ TASKS = {
     "adaptive_career_turn": Task(
         "career_discovery", schemas.CareerConversationTurn, prompts.ADAPTIVE_CAREER_PROMPT,
         context.adaptive_career, ("initial_query", "chat_history", "latest_user_message"), category="career",
+        retry_prefix=("Your previous discovery reply was too long, repeated, generic, or in the wrong language. "
+                      "This time return exactly one specific career question, at most eight words and 65 characters. "
+                      "Use the latest user message and known profile; do not ask the user to explain again.\n\n"),
     ),
     "confirm_category": Task(
         "confirm_category", schemas.CategoryConfirmation, prompts.CATEGORY_CONFIRMATION_PROMPT,
@@ -143,13 +157,22 @@ async def run_task(name: str, state: dict, *, retry: bool = False, **inputs) -> 
             instructions += f"\nDiscovery focus: {domain.discovery}"
     if issubclass(task.schema, schemas.ChatTaskOutput):
         instructions += f"\n\n{URGENT_SAFETY_INSTRUCTIONS}"
+        explicit_language = explicit_turn_language(state.get("latest_user_message", ""))
+        if explicit_language:
+            instructions += f"\nThe latest user message's resolved language is {explicit_language}. Reply in that language and set response_language accordingly."
+    else:
+        instructions += "\n\nThis action has no new user message. Use the previous resolved reply language for all user-facing text."
+        explicit_language = None
     use_adaptive_profile = state.get("career_flow_version") == ADAPTIVE_CAREER_FLOW
     profile_state = context.adaptive_profile_state(state) if use_adaptive_profile else state
     system_prompt = f"{context.build_dynamic_system_prompt(profile_state)}\n\n{instructions}"
     result = await llm.generate_structured(task.schema, system_prompt, user_context)
     output = task.schema.model_validate(result)
-    if isinstance(output, schemas.ChatTaskOutput) and output.urgent_safety:
-        raise UrgentSafetyTurn
+    if isinstance(output, schemas.ChatTaskOutput):
+        if explicit_language or output.response_language:
+            state["response_language"] = explicit_language or output.response_language
+        if output.urgent_safety:
+            raise UrgentSafetyTurn(state.get("response_language", "english"))
     return output
 
 

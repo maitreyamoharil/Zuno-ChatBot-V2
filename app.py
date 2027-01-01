@@ -19,12 +19,15 @@ from Nodes.chat_reply import (
     MAX_SENTENCE_WORDS,
     REPLY_FALLBACK,
     chat_reply,
+    localized,
+    reply_fallback,
     short_sentence,
     valid_chat_reply,
 )
 from Services.career_gateway import CareerGatewayError, fetch_user
 from Services.career_guidance import answer_follow_up
-from Orchestration.core import URGENT_SAFETY_REPLY, UrgentSafetyTurn, generate_guidance
+from Orchestration.core import (URGENT_SAFETY_REPLY, URGENT_SAFETY_REPLY_HINGLISH,
+                                UrgentSafetyTurn, generate_guidance, is_urgent_safety_reply)
 from Orchestration.domains import DOMAINS
 from Services.llm import LLMError, configuration_issue
 from Services.storage import init_db, load_session, save_session
@@ -101,21 +104,22 @@ def adaptive_career(state: dict) -> bool:
 
 
 def can_summarize(state: dict) -> bool:
-    if state.get("response") == URGENT_SAFETY_REPLY:
+    if is_urgent_safety_reply(state.get("response")):
         return False
     return bool(state.get("open_button") and state.get("workflow_stage") == "ready_to_summarize")
 
 
 def enforce_discovery_limit(previous: dict, result: dict, reply: str) -> str:
     """Count actual questions, not answers. No sixth question can be displayed."""
-    if not result.get("category_locked") or reply == URGENT_SAFETY_REPLY:
+    if not result.get("category_locked") or is_urgent_safety_reply(reply):
         return reply
     if result.get("workflow_stage") not in {"career_discovery", "insights", "ready_to_summarize"}:
         return reply
     asked = discovery_questions_asked(previous) if previous.get("category_locked") and previous.get("identified_category") == result.get("identified_category") else 0
     if asked >= MAX_DISCOVERY_QUESTIONS or result.get("workflow_stage") == "ready_to_summarize":
         result.update(workflow_stage="ready_to_summarize", open_button=True, current_question="")
-        reply = "We have enough context now. Select Summarize Now to continue."
+        reply = localized(result, "We have enough context now. Select Summarize Now to continue.",
+                          "Ab hamare paas kaafi context hai. Summarize Now select kijiye.")
     elif has_follow_up_question(reply):
         asked += 1
     result["discovery_questions_asked"] = min(asked, MAX_DISCOVERY_QUESTIONS)
@@ -141,6 +145,7 @@ def make_api_response(state: dict) -> dict:
         "node_status": state.get("node_status"),
         "executed_nodes": state.get("executed_nodes", []),
         "message": state.get("response", ""),
+        "response_language": state.get("response_language", "english"),
         "workflow_stage": stage,
         "category": state.get("identified_category"),
         "category_locked": state.get("category_locked", False),
@@ -246,14 +251,14 @@ def get_session_or_error(session_id: str, user_id: str, *, allow_closed: bool = 
         state.get("workflow_stage") == "challenge_ready" or "engine_used" in guidance
     ):
         summarized = bool(state.get("summary_saved") and state.get("summary"))
-        urgent = state.get("response") == URGENT_SAFETY_REPLY
+        urgent = is_urgent_safety_reply(state.get("response"))
         state.update(guidance=None,
                      workflow_stage="summarized" if summarized else ("career_discovery" if urgent else "ready_to_summarize"),
                      open_button=not summarized and not urgent)
 
     if (status != "closed" and state.get("category_locked")
             and state.get("workflow_stage") in {"career_discovery", "insights"}
-            and state.get("response") != URGENT_SAFETY_REPLY
+            and not is_urgent_safety_reply(state.get("response"))
             and discovery_questions_asked(state) > MAX_DISCOVERY_QUESTIONS):
         # A previously looping consultation has already exceeded the cap. On
         # restore, proceed directly to summary instead of asking for another reply.
@@ -361,8 +366,9 @@ async def chat(request: ChatRequest):
                 result = working_state
             else:
                 result = await chat_graph.ainvoke(working_state)
-        except UrgentSafetyTurn:
-            working_state["response"] = URGENT_SAFETY_REPLY
+        except UrgentSafetyTurn as exc:
+            working_state["response_language"] = exc.language
+            working_state["response"] = localized(working_state, URGENT_SAFETY_REPLY, URGENT_SAFETY_REPLY_HINGLISH)
             working_state["discovery_questions_asked"] = discovery_questions_asked(current_state)
             result = working_state
         except LLMError as exc:
@@ -383,12 +389,13 @@ async def chat(request: ChatRequest):
                 MAX_FOLLOW_UP_WORDS if result.get("workflow_stage") in {"insights", "follow_up"}
                 else MAX_SENTENCE_WORDS
             )
-            if not valid_chat_reply(assistant_message, max_question_words=max_question_words):
-                assistant_message = REPLY_FALLBACK
-            assistant_message = add_name_to_first_personal_reply(
-                result, assistant_message, max_question_words=max_question_words
-            )
-            assistant_message = enforce_discovery_limit(current_state, result, assistant_message)
+            if not is_urgent_safety_reply(assistant_message):
+                if not valid_chat_reply(assistant_message, max_question_words=max_question_words):
+                    assistant_message = reply_fallback(result)
+                assistant_message = add_name_to_first_personal_reply(
+                    result, assistant_message, max_question_words=max_question_words
+                )
+                assistant_message = enforce_discovery_limit(current_state, result, assistant_message)
             result["response"] = assistant_message
             result.setdefault("chat_history", []).append(
                 {"role": "assistant", "content": assistant_message}
@@ -486,7 +493,7 @@ async def resume_chat(session_id: str, request: UserRequest):
             raise HTTPException(409, "Generate career guidance before returning to chat.")
         if state.get("workflow_stage") == "follow_up":
             return session_snapshot(state, status)
-        prompt = "What would you like to revisit?"
+        prompt = localized(state, "What would you like to revisit?", "Aap kis baare mein dobara baat karenge?")
         message = {"role": "assistant", "content": prompt}
         if not state["chat_history"] or state["chat_history"][-1] != message:
             state["chat_history"].append(message)

@@ -70,7 +70,31 @@ def valid_chat_reply(text: str, *, max_question_words: int = MAX_SENTENCE_WORDS)
 REPLY_FALLBACK = "Could you put that another way?"
 
 
-def chat_reply(acknowledgement: str, essential: str) -> str:
+def explicit_turn_language(message: str) -> str | None:
+    """Resolve unambiguous short replies and Hindi grammar without guessing English prose."""
+    normalized = message.casefold().strip(" \t\r\n.!?,")
+    if normalized in {"yes", "no", "hi", "hello", "thanks", "thank you", "yep", "nope"}:
+        return "english"
+    if normalized in {"haan", "han", "haa", "nahi", "nahin", "nai", "namaste", "shukriya"}:
+        return "hinglish"
+    if re.search(r"[\u0900-\u097f]", message):
+        return "hinglish"
+    markers = set(re.findall(r"\b(?:aap|aapko|mujhe|mera|meri|mere|yaar|kyun|kyunki|kya|kaise|raha|rahi|wali|wala|hone|hoga|hain|nahi|nahin|batao|samajh|thoda|karna|karne|karein)\b", normalized))
+    return "hinglish" if len(markers) >= 2 else None
+
+
+def localized(state: dict, english: str, hinglish: str) -> str:
+    """Match fixed application copy to the model's resolved turn language."""
+    return hinglish if state.get("response_language") == "hinglish" else english
+
+
+def reply_fallback(state: dict) -> str:
+    return localized(state, REPLY_FALLBACK, "Kya aap thoda aur samjha sakte hain?")
+
+
+def chat_reply(acknowledgement: str, essential: str, state: dict | None = None) -> str:
     """Keep the essential sentence when the model omits the acknowledgement."""
-    acknowledgement = short_sentence(acknowledgement) or "Let's take this one step at a time."
+    acknowledgement = short_sentence(acknowledgement) or localized(
+        state or {}, "Let's take this one step at a time.", "Chaliye, ek ek karke baat karte hain."
+    )
     return f"{acknowledgement} {essential}"

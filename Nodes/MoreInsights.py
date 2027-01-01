@@ -2,7 +2,7 @@
 
 import re
 
-from Nodes.chat_reply import MAX_FOLLOW_UP_WORDS, REPLY_FALLBACK, chat_reply, short_sentence
+from Nodes.chat_reply import MAX_FOLLOW_UP_WORDS, chat_reply, localized, reply_fallback, short_sentence
 from Nodes.common import node_result, start_node
 from Orchestration.core import run_task
 from Orchestration.domains import DOMAINS
@@ -18,6 +18,48 @@ GENERIC_QUESTION = "What matters most to you?"
 SUMMARY_INVITATION = "Select Summarize Now whenever you feel ready."
 CAREER_QUESTION_COUNT = 5
 FINAL_YEAR_EDUCATION = re.compile(r"final[ -]year(?:\s+(?:of\s+|in\s+)?(.+))?", re.IGNORECASE)
+
+
+def summary_invitation(state: dict) -> str:
+    return localized(state, SUMMARY_INVITATION, "Ready hain toh Summarize Now select kijiye.")
+
+
+HINGLISH_BANK_QUESTIONS = (
+    "Aapka current career stage kya hai?", "Aapka study field kya hai?",
+    "Aapka current work field kya hai?", "Aapka experience kitna hai?",
+    "Aapka last role kya tha?", "Kaunsi industry aapko pasand hai?",
+    "Career break kab shuru hua?", "Wapas jaane mein kya madad karega?",
+    "Yeh baat ab kyun aayi?", "Sabse zyada chinta kiski hai?",
+    "Kaam mein sabse mushkil kya hai?", "Career change kyun soch rahe hain?",
+    "Kaunsi career direction pasand hai?", "Aapka long-term career goal kya hai?",
+    "Kaunsi skill sabse strong hai?", "Kaunsi skill develop karna chahenge?",
+    "Aapka practical experience kya hai?", "Job search kaise kar rahe hain?",
+    "Applications kaisi chal rahi hain?", "Sabse badi rukawat kya rahi?",
+    "Kin opportunities se growth mili?", "Team ka kya asar padta hai?",
+    "Decision ki deadline kya hai?", "Agla step kis cheez se rukega?",
+    "Yeh chat kaise useful hogi?",
+)
+
+HINGLISH_DOMAIN_FALLBACKS = {
+    "relationship": ("Relationship mein sabse mushkil kya hai?", "Ispar kaise baat ki hai?", "Relationship kaise behtar ho sakta hai?", "Kis support ki zaroorat hai?", "Kaunsa next step aasaan lagega?"),
+    "health": ("Iska aap par kya asar hai?", "Haal mein kya notice kiya?", "Kis support ki zaroorat hai?"),
+    "wealth": ("Aapka long-term goal kya hai?", "Iski zaroorat kab padegi?", "Kis uncertainty ki chinta hai?"),
+    "finance": ("Kaunsa kharcha sabse urgent hai?", "Kaunsi deadline sabse important hai?", "Aapne kya try kiya hai?"),
+    "growth": ("Kaunsa change sabse important hai?", "Kya cheez rok rahi hai?", "Pehle kis cheez se madad mili?"),
+    "other": ("Abhi sabse zaroori kya hai?", "Kis baat par uncertainty hai?", "Decision lene mein kya madad karega?"),
+}
+
+
+def fixed_question(state: dict, question: str, question_id: int | None = None) -> str:
+    if state.get("response_language") != "hinglish":
+        return question
+    if question_id in CAREER_QUESTION_BY_ID:
+        return HINGLISH_BANK_QUESTIONS[question_id - 1]
+    category = state.get("identified_category")
+    domain = DOMAINS.get(category)
+    if domain and question in domain.fallback:
+        return HINGLISH_DOMAIN_FALLBACKS[category][domain.fallback.index(question)]
+    return localized(state, question, "Aapke liye sabse zaroori kya hai?") if question == GENERIC_QUESTION else question
 
 
 def career_fallback_context(state: dict, profile: dict, study_subject: str) -> tuple[list[int], set[int]]:
@@ -138,8 +180,8 @@ async def create_career_question_plan(state: dict) -> tuple[str, list[int], list
     opening = short_sentence(result.opening_message)
     if not opening and education:
         if study_subject:
-            opening = short_sentence(f"You're in your final year of {study_subject}.")
-        opening = opening or "You're in your final year."
+            opening = short_sentence(localized(state, f"You're in your final year of {study_subject}.", f"Aap {study_subject} ke final year mein hain."))
+        opening = opening or localized(state, "You're in your final year.", "Aap final year mein hain.")
     return opening, selected_ids, questions
 
 
@@ -207,9 +249,9 @@ async def more_insights_node(state: dict) -> dict:
             question_ids = []
 
         if not questions:
-            return node_result(state, node_name, chat_reply(opening, SUMMARY_INVITATION),
+            return node_result(state, node_name, chat_reply(opening, summary_invitation(state), state),
                                current_question="", workflow_stage="ready_to_summarize", open_button=True)
-        first_question = questions[0]
+        first_question = fixed_question(state, questions[0], question_ids[0] if question_ids else None)
         response = f"{opening} {first_question}".strip()
 
         return node_result(
@@ -232,7 +274,7 @@ async def more_insights_node(state: dict) -> dict:
         return node_result(
             state,
             node_name,
-            chat_reply("", SUMMARY_INVITATION),
+            chat_reply("", summary_invitation(state), state),
             current_question="",
             workflow_stage="ready_to_summarize",
             open_button=True,
@@ -243,16 +285,17 @@ async def more_insights_node(state: dict) -> dict:
     intent = await run_task("assess_discovery_answer", state)
 
     if intent.intent == "profile_question":
-        return node_result(state, node_name, short_sentence(intent.reply) or REPLY_FALLBACK)
+        return node_result(state, node_name, short_sentence(intent.reply) or reply_fallback(state))
 
     if intent.intent != "answer_current":
-        current_question = display_question(questions, question_ids, current_index, category)
+        current_question = fixed_question(state, display_question(questions, question_ids, current_index, category), question_ids[current_index] if current_index < len(question_ids) else None)
+        current_question = short_sentence(intent.localized_question, question=True, max_words=MAX_FOLLOW_UP_WORDS) or current_question
         if intent.intent == "small_talk":
             statement = short_sentence(intent.reply)
         else:
             statement = {
-                "new_personal_topic": "Let's stay with this topic.",
-                "out_of_scope": "Let's focus on your concern.",
+                "new_personal_topic": localized(state, "Let's stay with this topic.", "Chaliye isi topic par baat karte hain."),
+                "out_of_scope": localized(state, "Let's focus on your concern.", "Chaliye aapki concern par focus karte hain."),
                 "unclear": "",
             }[intent.intent]
         return node_result(
@@ -280,7 +323,8 @@ async def more_insights_node(state: dict) -> dict:
     acknowledgement = short_sentence(intent.acknowledgement)
 
     if next_index < len(questions):
-        next_question = display_question(questions, question_ids, next_index, category)
+        next_question = fixed_question(state, display_question(questions, question_ids, next_index, category), question_ids[next_index] if next_index < len(question_ids) else None)
+        next_question = short_sentence(intent.localized_question, question=True, max_words=MAX_FOLLOW_UP_WORDS) or next_question
         return node_result(
             state,
             node_name,
@@ -293,7 +337,7 @@ async def more_insights_node(state: dict) -> dict:
             open_button=False,
         )
 
-    response = chat_reply(acknowledgement, SUMMARY_INVITATION)
+    response = chat_reply(acknowledgement, summary_invitation(state), state)
     return node_result(
         state,
         node_name,

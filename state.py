@@ -162,6 +162,7 @@ class ConversationState(TypedDict):
     chat_history: list[dict[str, str]]
     latest_user_message: str
     initial_query: str
+    response_language: str
 
     # Topic identification and confirmation
     identified_category: str | None
@@ -207,6 +208,7 @@ def create_initial_state(
         "chat_history": [],
         "latest_user_message": "",
         "initial_query": "",
+        "response_language": "english",
         "identified_category": None,
         "category_locked": False,
         "career_flow_version": career_flow_version,

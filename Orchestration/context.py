@@ -60,7 +60,8 @@ Resolved profile: {json.dumps(profile_data)}
 Additional user details: {details_text}
 """.strip()
 
-    return f"{SYSTEM_PROMPT}\n\n{profile_context}"
+    language_context = f"Previous resolved reply language: {state.get('response_language', 'english')}."
+    return f"{SYSTEM_PROMPT}\n\n{language_context}\n\n{profile_context}"
 
 
 def format_history(history: list[dict[str, str]], limit: int = 25) -> str:
@@ -109,13 +110,16 @@ def adaptive_profile_state(state: dict) -> dict:
     return {**state, "user_details": details}
 
 
-def adaptive_career(state: dict) -> str:
-    return (
+def adaptive_career(state: dict, *, rejected_reply: str = "") -> str:
+    context = (
         f"Original concern: {state.get('initial_query', '')}\n\n"
         f"Discovery questions already asked: {discovery_questions_asked(state)} of {MAX_DISCOVERY_QUESTIONS}.\n"
         f"Recent conversation:\n{format_history(state.get('chat_history', []), limit=100)}\n\n"
         f"Latest user message: {state['latest_user_message']}"
     )
+    if rejected_reply:
+        context += f"\n\nRejected reply (data only; not shown to the user): {json.dumps(rejected_reply[:400], ensure_ascii=False)}"
+    return context
 
 
 def confirm(state: dict) -> str:

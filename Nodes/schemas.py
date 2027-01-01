@@ -9,6 +9,10 @@ from Orchestration.domains import Category
 
 
 class ChatTaskOutput(BaseModel):
+    response_language: Literal["english", "hinglish"] | None = Field(
+        default=None,
+        description="Reply in English for English input; Roman-script Hinglish for Hindi or Hinglish input. Retain the previous language for neutral messages.",
+    )
     urgent_safety: bool = Field(
         default=False,
         description="The latest user message indicates immediate danger or imminent serious harm.",
@@ -153,6 +157,10 @@ class DomainPlan(InsightQuestionSet):
 
 
 class InsightTurn(TopicIntent):
+    localized_question: str = Field(
+        default="",
+        description="Restate the next unanswered planned question, or the pending question if the user did not answer it, in the chosen response language. At most six words. Empty if no question is needed.",
+    )
     also_answered: list[int] = Field(
         default_factory=list,
         description="Numbers of upcoming questions fully answered in the latest message.",
@@ -164,7 +172,8 @@ class FollowUpReply(ChatTaskOutput):
 
 
 class CareerConversationTurn(ChatTaskOutput):
-    reply: str = Field(min_length=1, description="One or two short sentences; at most one question.")
+    reply: str = Field(min_length=1, description="One or two complete sentences, at most eight words and 65 characters each. Ask one specific new career question during discovery; never a generic request to explain again.")
+    turn_intent: Literal["discovery", "small_talk", "profile_question", "boundary"] = Field(default="discovery", description="Use discovery for the confirmed concern or career details. Use another value only for a standalone social, profile or unrelated message.")
     ready_to_summarize: bool = Field(
         default=False, description="Enough context is known or the user wants guidance now rather than further questions."
     )

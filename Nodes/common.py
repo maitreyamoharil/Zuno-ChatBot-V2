@@ -26,6 +26,7 @@ def node_result(state: dict, node_name: str, response: str, **updates) -> dict:
         ),
         "executed_nodes": state.get("executed_nodes", []),
         "response": response,
+        "response_language": state.get("response_language", "english"),
     }
     result.update(updates)
     return result

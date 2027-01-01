@@ -1,6 +1,6 @@
 """Answer questions about saved Career guidance."""
 
-from Nodes.chat_reply import MAX_FOLLOW_UP_WORDS, REPLY_FALLBACK, valid_chat_reply
+from Nodes.chat_reply import MAX_FOLLOW_UP_WORDS, reply_fallback, valid_chat_reply
 from Orchestration.core import run_task
 
 
@@ -14,4 +14,4 @@ async def answer_follow_up(state: dict) -> str:
     reply = result.reply.strip()
     if valid_chat_reply(reply, max_question_words=MAX_FOLLOW_UP_WORDS):
         return reply
-    return REPLY_FALLBACK
+    return reply_fallback(state)

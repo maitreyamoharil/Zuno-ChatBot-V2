@@ -154,6 +154,71 @@ class AdaptiveCareerTests(unittest.TestCase):
         self.start_career()
         discovery = self.chat("I'm worried.", {"reply": "This is a very long response that should not appear in the conversation because it fails the short sentence validation. What are your career goals?"})
         self.assertTrue(valid_chat_reply(discovery["message"]))
+        self.assertEqual(discovery["message"], "What are your career goals?")
+
+    def test_transcript_generic_clarification_is_repaired_after_confirmation(self):
+        greeting = self.chat("hi", classification("small_talk", response_language="english", small_talk_reply="I am here to talk things through."))
+        self.assertEqual(greeting["message"], "Hey! What's on your mind?")
+        self.chat("Yaar samajh nahi aa raha life mein kya chal raha hai.", classification("unclear", response_language="hinglish", acknowledgement="Kabhi kabhi sab confusing ho jata hai.", clarification_question="Kya aap thoda aur bata sakte hain?"))
+        self.chat("Kaafi time se actually. Sab dost settle ho rahe hain aur mera kuch nahi ho raha.", classification("career", response_language="hinglish"))
+        first = self.chat("yes", {"decision": "confirm", "response": "Okay.", "response_language": "english"},
+                          {"reply": "Kya aap thoda aur samjha sakte hain?", "response_language": "hinglish"},
+                          {"reply": "What worries you most about your career?", "response_language": "english"})
+        self.assertEqual(first["message"], "What worries you most about your career?")
+        self.assertEqual(first["response_language"], "english")
+        self.assertEqual(first["discovery_questions_asked"], 1)
+        self.assertIn("previous discovery reply", self.provider.await_args.args[1])
+        self.assertTrue(self.provider.await_args.args[1].startswith("LANGUAGE RULES"))
+
+        turn = self.chat("meri engineering complete hone wali he lekin job ka scene lag rahi he",
+                         {"reply": "Engineering khatam hone ke baad job ko lekar uncertainty kaafi mushkil lag sakti hai. Aapne job applications shuru ki hain?", "response_language": "hinglish"})
+        self.assertEqual(turn["message"], "Aapne job applications shuru ki hain?")
+        self.assertEqual(turn["response_language"], "hinglish")
+        self.assertEqual(turn["discovery_questions_asked"], 2)
+        self.assertEqual(self.restore()["chat_history"][-1]["content"], turn["message"])
+
+    def test_repeated_generic_model_reply_uses_specific_recovery(self):
+        self.start_career()
+        bad = {"reply": "Kya aap thoda aur samjha sakte hain?", "response_language": "hinglish"}
+        turn = self.chat("Meri engineering khatam hone wali hai, job chahiye.", bad, bad)
+        self.assertEqual(turn["message"], "Aapne job applications shuru ki hain?")
+        self.assertTrue(valid_chat_reply(turn["message"]))
+        self.assertEqual(turn["discovery_questions_asked"], 2)
+
+    def test_language_rules_first_and_switch_language_per_turn(self):
+        hindi = self.chat("मुझे करियर की चिंता है", classification("career", response_language="hinglish"))
+        self.assertEqual(hindi["response_language"], "hinglish")
+        self.assertIn("career ki chinta", hindi["message"])
+        self.assertIn("Kya career par focus karein?", hindi["message"])
+        first = self.chat("Haan", {"decision": "confirm", "response": "Theek hai.", "response_language": "hinglish"},
+                          {"reply": "Placement mein kis baat ki chinta hai?", "response_language": "hinglish"})
+        self.assertEqual(first["response_language"], "hinglish")
+        self.assertIn("Placement mein", first["message"])
+        english = self.chat("I am worried about interviews.", {"reply": "Which interview skills concern you?", "response_language": "english"})
+        self.assertEqual(english["response_language"], "english")
+        self.assertEqual(english["message"], "Which interview skills concern you?")
+        ready = self.chat("Bas ab summary batao", {"reply": "Chaliye summary banate hain.", "ready_to_summarize": True, "response_language": "hinglish"})
+        self.assertEqual(ready["response_language"], "hinglish")
+        self.assertIn("Summarize Now select kijiye", ready["message"])
+        self.provider.side_effect = [{"your_question": "Aapko placement ki chinta hai.", "what_we_understand": ["Aapko interviews ki chinta hai."]}]
+        summary = self.client.post("/api/summarize", json=self.identity)
+        self.assertEqual(summary.status_code, 200, summary.text)
+        self.assertIn("**Aapka Sawaal**", summary.json()["message"])
+        self.assertEqual(self.restore()["response_language"], "hinglish")
+        for call in self.provider.await_args_list:
+            self.assertTrue(call.args[1].startswith("LANGUAGE RULES"))
+        self.assertIn("Previous resolved reply language: hinglish", self.provider.await_args.args[1])
+
+    def test_hinglish_hardcoded_small_talk_and_safety(self):
+        small = self.chat("Kaise ho?", classification("small_talk", small_talk_reply="Main theek hoon!", response_language="hinglish"))
+        self.assertIn("Aaj aap kis baare", small["message"])
+        self.chat("I am worried about my career.", classification("career", response_language="english"))
+        self.chat("Yes", {"decision": "confirm", "response": "Okay.", "response_language": "english"},
+                  {"reply": "What worries you about placement?", "response_language": "english"})
+        safety = self.chat("Mujhe abhi khatra hai.", {"reply": "Madad lijiye.", "urgent_safety": True, "response_language": "hinglish"})
+        self.assertIn("abhi local emergency services", safety["message"])
+        self.assertEqual(safety["response_language"], "hinglish")
+        self.assertFalse(safety["summary_available"])
 
     def test_ready_only_after_confirmation_and_when_context_sufficient(self):
         proposal = self.chat("I have shared all the details. Please summarize my career concerns.", classification("career"))

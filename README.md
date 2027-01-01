@@ -33,6 +33,11 @@ ZUNO uses the fetched name and relevant profile facts to personalize replies and
 repeating known questions. New Career sessions use adaptive conversation; other domains
 and previously saved Career sessions retain the existing short question-plan flow.
 
+Each model turn begins with the global language rules: English messages receive English
+replies, and Hindi or Hinglish messages receive natural Roman-script Hinglish replies.
+Language is selected again on every message. Neutral messages and actions without new
+input retain the previously resolved language.
+
 ### Confirmed Career conversations
 
 ZUNO keeps initial replies short, identifies a category and asks the user explicitly
