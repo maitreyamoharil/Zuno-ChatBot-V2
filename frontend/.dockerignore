@@ -10,6 +10,8 @@
 !components.json
 !src/
 !src/**
+!public/
+!public/**
 
 **/.env*
 **/node_modules

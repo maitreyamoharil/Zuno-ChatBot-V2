@@ -6,6 +6,7 @@ RUN npm ci --include=dev
 
 COPY index.html vite.config.js jsconfig.json components.json ./
 COPY src/ ./src/
+COPY public/ ./public/
 
 # Browser requests use the same origin as the frontend.
 ENV VITE_API_ORIGIN=""
