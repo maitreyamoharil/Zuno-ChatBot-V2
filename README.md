@@ -8,6 +8,7 @@ deactivate
 ## Docker deployment
 
 For VM deployment with Docker Compose, see [DOCKER_DEPLOYMENT.md](DOCKER_DEPLOYMENT.md).
+For automated CI/CD to that VM, see [GITHUB_ACTIONS_SETUP.md](GITHUB_ACTIONS_SETUP.md).
 The stack builds the backend and React frontend separately, persists SQLite in a
 Docker volume, and supports optional password-protected HTTPS ingress.
 

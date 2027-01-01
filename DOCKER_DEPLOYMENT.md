@@ -68,7 +68,7 @@ In PowerShell at the ZUNO project root:
 
 ```powershell
 $archive = "$env:TEMP\zuno-docker.tar.gz"
-tar -czf $archive --exclude="__pycache__" --exclude="*.pyc" Dockerfile .dockerignore compose.yaml compose.https.yaml .env.example DOCKER_DEPLOYMENT.md app.py config.py graph.py state.py SystemPrompt.py requirements.txt Nodes Orchestration Services deploy frontend/Dockerfile frontend/.dockerignore frontend/nginx.conf frontend/package.json frontend/package-lock.json frontend/index.html frontend/vite.config.js frontend/jsconfig.json frontend/components.json frontend/src
+tar -czf $archive --exclude="__pycache__" --exclude="*.pyc" Dockerfile .dockerignore compose.yaml compose.https.yaml .env.example DOCKER_DEPLOYMENT.md app.py config.py graph.py state.py SystemPrompt.py requirements.txt Nodes Orchestration Services deploy frontend/Dockerfile frontend/.dockerignore frontend/nginx.conf frontend/package.json frontend/package-lock.json frontend/index.html frontend/vite.config.js frontend/jsconfig.json frontend/components.json frontend/src frontend/public
 scp $archive VM_USER@VM_PUBLIC_IP:~/
 ```
 
@@ -210,6 +210,8 @@ the existing ingress to forward to `127.0.0.1:8080` with TLS and authentication,
 or migrate that ingress before starting the Caddy overlay.
 
 ## 7. Operations and updates
+
+For automatic testing and deployment on Git pushes, see [GitHub Actions setup](GITHUB_ACTIONS_SETUP.md).
 
 For the base stack:
 
