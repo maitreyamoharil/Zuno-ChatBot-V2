@@ -75,8 +75,10 @@ TASKS = {
         "career_discovery", schemas.CareerConversationTurn, prompts.ADAPTIVE_CAREER_PROMPT,
         context.adaptive_career, ("initial_query", "chat_history", "latest_user_message"), category="career",
         retry_prefix=("Your previous discovery reply was too long, repeated, generic, or in the wrong language. "
-                      "This time return exactly one specific career question, at most eight words and 65 characters. "
-                      "Use the latest user message and known profile; do not ask the user to explain again.\n\n"),
+                      "Use the latest user message and known profile; do not ask the user to explain again. "
+                      "If more discovery is genuinely needed, return one specific career question, at most eight words "
+                      "and 65 characters. If you have enough context or the user wants direct guidance, answer any "
+                      "direct question first, invite them to summarize, and set ready_to_summarize=true.\n\n"),
     ),
     "confirm_category": Task(
         "confirm_category", schemas.CategoryConfirmation, prompts.CATEGORY_CONFIRMATION_PROMPT,

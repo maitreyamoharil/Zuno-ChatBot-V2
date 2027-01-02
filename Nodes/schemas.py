@@ -172,10 +172,10 @@ class FollowUpReply(ChatTaskOutput):
 
 
 class CareerConversationTurn(ChatTaskOutput):
-    reply: str = Field(min_length=1, description="One or two complete sentences, at most eight words and 65 characters each. Ask one specific new career question during discovery; never a generic request to explain again.")
+    reply: str = Field(min_length=1, description="One or two complete sentences, at most eight words and 65 characters each. Ask one specific new career question only when more discovery is needed. When ready to summarize, answer a direct question first, then invite the user to summarize. Never use a generic request to explain again.")
     turn_intent: Literal["discovery", "small_talk", "profile_question", "boundary"] = Field(default="discovery", description="Use discovery for the confirmed concern or career details. Use another value only for a standalone social, profile or unrelated message.")
     ready_to_summarize: bool = Field(
-        default=False, description="Enough context is known or the user wants guidance now rather than further questions."
+        default=False, description="The main concern and enough relevant context are known, five questions have been asked, or the user wants guidance now. Five is a maximum, not a target."
     )
     reconsider_focus: bool = Field(
         default=False, description="The user explicitly corrects an incorrect initial career interpretation."
